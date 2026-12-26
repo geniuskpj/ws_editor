@@ -126,6 +126,27 @@ PR description = §1 + DoD checklist below + before/after warm-open measurements
 | Eviction while typing | active buffer pinned; dirty evictions only after journal ACK (plan §9 Q2) |
 | Two windows, same file | M1: per-window journal namespace + recovery lists per window; cross-window coordination = BroadcastChannel, deferred to M7 (documented) |
 
+## 11. Neon plan-review outcomes (2026-12-27, applied to commit 1)
+
+Neon reviewed the plan + produced the two core modules (session_c9c177a6, 4784 out tok, complete). Findings → dispositions:
+
+| Finding | Disposition |
+|---|---|
+| [BLOCKER] rev ownership race (client-proposed rev + read-then-rename TOCTOU) | store-side per-key mutex (`withKeyLock`) + monotonic rev check inside the lock; route assigns `rev = peekRev(key)+1` and retries once on `accepted:false` |
+| [BLOCKER] path traversal via client `windowId` | `sanitizeWindowId`: strict `^[a-zA-Z0-9_-]{1,128}$` else `w_<sha256[:32]>` (tested J-07) |
+| [BLOCKER] raw-text PUT with metadata in headers violates Latin-1/16KB limits | route (commit 2) will carry metadata as ONE base64url-encoded JSON header `x-wsed-meta` ({path,mtimeMs,size,sha256,cursor,scroll}) + `wid/windowId/rev` as query params; body = raw UTF-8 text |
+| [MISSED RISK] DELETE resets on-disk rev → stale in-flight PUT resurrects text | in-memory per-key tombstones (`tombstones` map) consulted by `put`/`peekRev`; process-local by design (in-flight PUTs die with the process) — tested J-03 |
+| [RISK] rename EPERM/EBUSY (AV scanners) | bounded retry — TODO in route integration (commit 2), noted |
+| [RISK] 200MB prune can delete an active window's journal | prune pass 1 skips entries touched <10min; pass 2 (still over cap) prunes regardless — tested J-06 |
+| [RISK] idle-only debounce starves crash recovery while typing | `DEBOUNCE_MAX_WAIT_MS = 15s` ceiling — journal client computes `min(debounceFor(bytes), sinceFirstDirty)` |
+| [RISK] dirty&&!journaled unevictable under backend outage → OOM | accepted for M1 (single user); backpressure = warn + block eviction, revisit M2 |
+| [RISK] `list(windowId)` mixes wids | route (commit 2) filters `entry.key.wid === wid` after store.list |
+| [RISK] WS resync needs a snapshot watermark | commit 2 will stamp `{type:"resync", wid, seq}` with the CURRENT seq; client drops buffered frames with seq < watermark |
+| [NIT] `entry.path` duplicates `key.path` | put() derives path from key (no divergence) |
+| [NIT] build order | honored: journal store first (this commit), REST+ws commit 2, UI commit 3-5 |
+
+Backend note: the coding backend (hanchat_code route) is currently DOWN (haiku-4.5 default dead; see codinglog.htm) — this core code came via neon on ask.php instead.
+
 ## 10. Explicitly carried to later milestones
 
 3-way merge view (M3+) · BroadcastChannel cross-window (M7) · rg search (M7) · terminal dock (M2,
