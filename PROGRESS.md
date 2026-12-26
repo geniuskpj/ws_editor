@@ -59,7 +59,20 @@ The UI's working generate payload (captured: tools/logs/payload-ds.jsonl + windo
 2. `backend/context-plan` — {prompt, history, conversation_summary, project_revision, active_file, references[], files: [] if index_id, index_id, db_name} → returns {context_id, requested_files, complete}. **Context plans EXPIRE** (410 "missing or expired") — plan fresh per session or re-plan on 409/410.
 3. `backend/generate` — files[] = the PLANNED files' full content (+source_signature/content_signature fields), references[], context_id + project_revision + web_terminal_project_id, operation_mode auto (UI) / ask (chat answers).
 - Gotchas: files[] content without a valid context plan → hang/410; auto mode requires the backend's FILE-block output format (custom personas suppress it → "No file blocks were found"); ask+project truncated with preview flags (preview_log_read/local_preview/image_output belong to auto); @path references in the prompt drive the UI's reference parsing; upload/await = the UI's own directory-handle sync (headless calls should send content inline with a fresh plan).
-- Verified working models on the coding backend: deepseek-v4.1-flash, glm-5.3 (frontier keys broken server-side).
+- **Coding-backend model matrix (tested 2026-12-27, tools/code_direct.mjs + codinglog.htm)**:
+
+| Model | Status | Behavior |
+|---|---|---|
+| deepseek-v4.1-flash | ✅ WORKS | 3 complete runs incl. full commit-4 output (13,147 out-tok, codinglog #215) |
+| glm-5.3 | ✅ WORKS | small asks; 1.1KB honest FILE MISSING refusal |
+| gemini-4-neon | ❌ HANGS | heartbeats only, no log entry → pre-dispatch queue stuck |
+| gpt-6.3-astra | ❌ HANGS | same |
+| gpt-6.2-astra | ❌ HANGS | same |
+| claude-opus-5-5 | ❌ 401 | clean stream-error: Anthropic `invalid x-api-key` (backend's key) |
+| gpt-6.2-sol | ❌ presumed | gpt family broken (older runs hang/empty) |
+
+- Client hardening from these tests: wall-clock deadline (heartbeats-only streams never hit the idle timeout), 503/5xx/timeout/empty retry ×5 with 10s delay, 401 → one token re-scrape, 429 abort, raw NDJSON stream capture to `.raw.ndjson` (project-mode file-change frames the text parser ignores).
+- Route rule: coding-backend asks → deepseek-v4.1-flash (large/code) or glm-5.3 (small); NEON reviews stay on ask.php (chat route) where neon works.
 
 ## Debug/log ability
 
@@ -87,3 +100,4 @@ The UI's working generate payload (captured: tools/logs/payload-ds.jsonl + windo
 - 2026-12-27: neon core review (3 groups via custom script, 0 retries needed) → 8 findings applied (2 BLOCKERs: Host-header allowlist, dangling-symlink escape; write TOCTOU + temp hygiene; fd-anchored reads; measure-walk hardening). Re-verified: tsc/build/13 tests/measure all green. Next: M1 (buffer journal → tabs/sessions → tree → multiplexed fs-events WS).
 - 2026-12-27: git initialized (pre-existing repo, master→main), M0 committed `6f02bad` + tag `m0-green` (48 files); branch `m1-journal-sessions` created; **planm1.md** written (PR-scoped M1 plan: journal, sessions/tabs single-view, tree, multiplexed ws, DoD, test plan, commit strategy).
 - 2026-12-27 (late): coding-backend headless flow UNLOCKED (context-index → context-plan → generate; identity from usageToken claims; captured payloads in tools/logs/payload-ds.jsonl + window.__cap via CDP hook; user-provided UI sources in tools/*.js incl. project-context.js). hanchat_code route still flaky (context-plan expiry + FILE-block validation) — neon inline (ask.php) remains the reliable core-code route. M1 commits 1-3 landed (34/34 tests).
+- 2026-12-27 (late): code_direct VALIDATED end-to-end (deepseek full commit-4 delivery, codinglog #215) + model matrix tested (neon/astra hang, opus 401) + retry policy (503 ×5 @10s) + wall-clock deadline + raw NDJSON capture. Commit 4a landed (deepseek-generated tabs/recovery + store R5 hardening).

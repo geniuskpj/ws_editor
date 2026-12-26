@@ -18,7 +18,7 @@ import process from "node:process";
 
 const CRED = "C:/pi-windows-x64/.pi/hanchat-cred.json";
 const GEN = "https://api-aipro.chatbaram.com/api-aipro/code/backend/generate";
-const TIMEOUT_MS = 180_000;
+const TIMEOUT_MS = Number(process.argv[process.argv.indexOf("--timeout") + 1] ?? "") || 180_000; // --timeout <ms>, default 180s
 
 function arg(name) {
   const i = process.argv.indexOf(`--${name}`);
@@ -216,6 +216,11 @@ function generate() {
       method: "POST",
       headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(JSON.stringify(payload)) },
     }, (res) => {
+      // WALL-CLOCK deadline: heartbeat frames reset the socket idle timer, so a
+      // stuck generation (heartbeats-only) would hang forever otherwise.
+      const wall = setTimeout(() => req.destroy(new Error(`wall-clock timeout ${TIMEOUT_MS}ms (heartbeats only?)`)), TIMEOUT_MS + 1000);
+      res.on("end", () => clearTimeout(wall));
+      res.on("error", () => clearTimeout(wall));
       if (res.statusCode !== 200 && res.statusCode !== 202) {
         let b = "";
         res.on("data", (c) => (b += c));
@@ -250,22 +255,73 @@ function generate() {
       res.on("end", () => resolve({ text, sawComplete, modelUsed, streamError }));
       res.on("error", reject);
     });
-    req.setTimeout(TIMEOUT_MS, () => req.destroy(new Error(`timeout ${TIMEOUT_MS}ms`)));
+    req.setTimeout(TIMEOUT_MS, () => req.destroy(new Error(`idle timeout ${TIMEOUT_MS}ms`)));
     req.on("error", reject);
     req.write(JSON.stringify(payload));
     req.end();
   });
 }
 
-let result;
-try {
-  result = await generate();
-} catch (e) {
-  meta({ verdict: "transport-error", error: String(e?.message ?? e).slice(0, 200) });
-  console.error(`[code_direct] transport error: ${e?.message ?? e}`);
-  process.exit(e?.status === 429 ? 3 : 4);
+// RETRY POLICY (user, 2026-12-27): 503 is NOT an error — high-demand models
+// answer on a later attempt. Retry transient failures (503/500/502/504,
+// timeout, empty response) with a 10s delay, up to 5 attempts total.
+// 429 = quota exhausted (abort, never retry) · 401 = re-scrape the token once.
+const MAX_ATTEMPTS = 5;
+const RETRY_DELAY_MS = 10_000;
+const RETRYABLE = new Set([500, 502, 503, 504]);
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let result = null;
+let scrapedOnce = false;
+for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+  try {
+    result = await generate();
+  } catch (e) {
+    const status = e?.status;
+    if (status === 429) {
+      meta({ attempt, verdict: "quota-abort", status: 429 });
+      console.error("[code_direct] HTTP 429 — daily quota exhausted. NOT retrying.");
+      process.exit(3);
+    }
+    if (status === 401 && !scrapedOnce) {
+      scrapedOnce = true;
+      meta({ attempt, verdict: "401-rescrape", status: 401 });
+      console.error("[code_direct] HTTP 401 — re-scraping the usage token once");
+      try {
+        usageToken = await scrapeUsageToken();
+        if (usageToken === null) throw new Error("scrape failed");
+        cred.usageToken = usageToken;
+        cred.usageExp = tokenExp(usageToken);
+        writeFileSync(CRED, JSON.stringify(cred));
+        attempt -= 1; // the re-scrape does not count as a failed attempt
+      } catch (e2) {
+        console.error(`[code_direct] token re-scrape failed: ${e2?.message ?? e2}`);
+        process.exit(2);
+      }
+      continue;
+    }
+    const retryable = status === undefined || RETRYABLE.has(status);
+    meta({ attempt, verdict: retryable ? "retry" : "abort", status: status ?? "network/timeout", error: String(e?.message ?? e).slice(0, 200) });
+    console.error(`[code_direct] attempt ${attempt}: ${status ?? "network"} ${String(e?.message ?? e).slice(0, 120)}`);
+    if (!retryable || attempt >= MAX_ATTEMPTS) process.exit(4);
+    await delay(RETRY_DELAY_MS);
+    continue;
+  }
+  const empty = result.text.trim() === "" && result.streamError === null;
+  if (empty) {
+    meta({ attempt, verdict: "empty-retry", modelUsed: result.modelUsed ?? null });
+    console.error(`[code_direct] attempt ${attempt}: empty response`);
+    if (attempt >= MAX_ATTEMPTS) process.exit(4);
+    await delay(RETRY_DELAY_MS);
+    continue;
+  }
+  meta({ attempt, verdict: result.streamError ? "stream-error-partial" : "ok", modelUsed: result.modelUsed ?? null, outLen: result.text.length });
+  break;
 }
-meta({ verdict: result.streamError ? "stream-error" : result.text.trim() ? "ok" : "empty", modelUsed: result.modelUsed ?? null, outLen: result.text.length, streamError: result.streamError });
+if (result === null) {
+  console.error("[code_direct] all attempts failed");
+  process.exit(4);
+}
 if (!result.text.trim()) {
   console.error(`[code_direct] EMPTY (modelUsed=${result.modelUsed ?? "?"} streamError=${result.streamError ?? "none"})`);
   process.exit(4);
