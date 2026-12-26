@@ -1,0 +1,49 @@
+{
+  "name": "ws-editor",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Light/fast local+remote (SSH/SFTP) text editor with integrated terminal",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build:ui": "node build/ui.mjs",
+    "build:assets": "node build/assets.mjs",
+    "build:server": "node build/server.mjs",
+    "build": "npm run build:ui && npm run build:assets && npm run build:server",
+    "bun": "npm run build && node build/compile.mjs",
+    "measure": "node --import tsx scripts/measure.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test \"test/*.test.ts\"",
+    "spike": "node --import tsx spike/ssh2-compat.ts"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.7.1",
+    "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-html": "^6.4.9",
+    "@codemirror/lang-javascript": "^6.2.2",
+    "@codemirror/lang-json": "^6.0.1",
+    "@codemirror/lang-markdown": "^6.3.1",
+    "@codemirror/language": "^6.10.8",
+    "@codemirror/search": "^6.5.10",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.36.4",
+    "@hono/node-server": "^1.13.7",
+    "hono": "^4.6.14",
+    "preact": "^10.27.2",
+    "ws": "^8.22.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.5.13",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  },
+  "allowScripts": {
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true
+  }
+}
