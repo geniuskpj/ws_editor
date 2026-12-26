@@ -1,0 +1,7 @@
+Focus review — this is a DIRECT client for the Han coding backend (identity decoded from usageToken claims; usageToken scraped via CDP and cached; project context plan referenced by context_id/project_revision; generate payload assembled to match the verified-working UI shape). Beyond generic defects, answer these specifically:
+1. The cred-cache write (writeFileSync of the merged cred JSON) — race/partial-write risk if two processes scrape concurrently? Minimal fix?
+2. tokenExp() < now+300s check happens ONCE at startup — a generate that starts fine but crosses the expiry mid-run: should we re-scrape on 401 and retry once? Sketch the minimal patch.
+3. Any secret leakage: does the usageToken (or auth payload) ever reach stdout/meta logs/error messages in this file?
+4. The hardcoded fallback constants (context_id/project_revision/web_project_id from a captured session) — what is the failure mode when they are stale, and is the failure clean (HTTP 410) or a hang? Is our timeout/exit handling correct for it?
+5. resolveWorkspacePath hardcodes "C:/pi-windows-x64" — portability concern and minimal fix (env var override?).
+Do not restate the code. Max 12 lines of findings + the 5 answers inline.

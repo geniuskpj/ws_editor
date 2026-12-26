@@ -1,0 +1,7 @@
+Focus review — src/ui/store.ts is the UI state store for ws_editor's Preact shell (sessions/tabs; BufferManager + React-ish subscribers consume it). Beyond generic defects, answer:
+1. openTab() replaces mtimeBase/sizeBase with `?? t.mtimeBase` — is the null-merge semantics right when re-opening an existing dirty tab with a FRESH load result (could a stale base overwrite a newer one)?
+2. closeTab() picks `tabs[tabs.length - 1]` as the next active with noUncheckedIndexedAccess — verify the undefined handling is correct and the fallback chain (activeWid/activePath) cannot desync.
+3. markSaved() clears journaled — is there an ordering hazard if the journal PUT is still in flight (see src/journal/routes.ts semantics: DELETE with rev mismatch → 409)?
+4. Subscriber loop swallows errors silently — acceptable for a UI shell, or should it isolate per-subscriber (it does try/catch per call — verify)?
+5. Immutability: any mutation path that mutates the previous state in place (breaking shallow-compare re-renders in Preact)?
+Do not restate the code. Max 12 lines of findings + the 5 answers inline.

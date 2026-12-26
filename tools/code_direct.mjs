@@ -11,6 +11,7 @@
 //   node tools/code_direct.mjs --files a.ts,b.ts --out tools/logs/name.md [--task tasks.txt] [--model glm-5.3]
 // Exit: 0 ok · 2 config · 3 quota · 4 failed
 import https from "node:https";
+import fs from "node:fs";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -226,12 +227,16 @@ function generate() {
       let sawComplete = false;
       let modelUsed = null;
       let streamError = null;
+      const rawPath = out.replace(/\.md$/, ".raw.ndjson");
       res.on("data", (chunk) => {
         buf += chunk.toString();
         const lines = buf.split("\n");
         buf = lines.pop() ?? "";
         for (const line of lines) {
           if (!line.trim()) continue;
+          // RAW CAPTURE: project-mode responses carry file-change frames the
+          // text parser ignores — keep every raw line so nothing is lost
+          try { fs.appendFileSync(rawPath, line + "\n"); } catch {}
           let j;
           try { j = JSON.parse(line); } catch { continue; }
           if (j.type === "model_info" && typeof j.model_id === "string") modelUsed = j.model_id;

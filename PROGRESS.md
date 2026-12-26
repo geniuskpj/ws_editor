@@ -46,8 +46,20 @@ Run: `npm run dev` (token printed) · `npm test` · `npm run measure` · `npm ru
 
 ## M1 progress (branch m1-journal-sessions)
 
-- Commit 1 `34dd906` DONE: journal store (atomic wx+fsync+rename, per-key mutex, monotonic rev, DELETE tombstones, windowId sanitization, sweep/prune with 10min recent-protection) + buffer-logic pure fns (debounceFor + 15s ceiling, effectiveBytes ×8, evictCandidates tiers, isStaleLoad) — **27/27 tests green**. Neon review outcomes in planm1.md §11.
-- Next: commit 2 = journal REST routes (x-wsed-meta base64url header per planm1 §11) + multiplexed /api/ws/events with per-wid seq + resync watermark; commit 3 = store/sessions shell; 4 = buffer manager; 5 = tree/UX; 6 = polish.
+- Commit 1 `34dd906` DONE: journal store + buffer-logic cores — 27/27. Neon outcomes in planm1.md §11.
+- Commit 2 `6f3c686` DONE: journal REST routes (x-wsed-meta base64url header, server-assigned rev, normalizeRel validation) + multiplexed /api/ws/events hub (per-wid seq, resync watermark, watcher race + URL/JSON crash guards, timing-safe token) — 28/28. Neon R1/R2 outcomes in planm1.md §11.1.
+- Commit 3 `9c8ba80` DONE: ui store (observable, tab ops) + BufferManager (ONE EditorView, byte-budget LRU, dirtyGen ACK validation, per-key journal op queue, in-flight load dedupe, TextEncoder bytes) — 34/34. Neon R3 applied (3 BLOCKERs: ACK race, eviction TOCTOU, concurrent-load overwrite).
+- Remaining M1: commit 4 = tabs/session switcher UI (wire store+BufferManager into App.tsx) + file tree + recovery panel; commit 5 = conflict UX + perf marks; commit 6 = polish. Then PR `m1-journal-sessions` → main.
+- hanchat.ts edits pending NEXT pi restart: workspace-root path resolution, 45s idle guard + 180s timeout, model_info capture, CODE_DEFAULT_MODEL glm-5.3 + fallback chain (deepseek-v4.1-flash → gpt-6.2-sol → gpt-6.3-astra).
+
+### Coding-backend headless recipe (UNLOCKED 2026-12-27, tools/code_direct.mjs + replay_generate.mjs)
+
+The UI's working generate payload (captured: tools/logs/payload-ds.jsonl + window.__cap) needs:
+1. `backend/context-index` — declare the linked project's file list (paginated ops: file/delete; index_id returned; project_revision = CLIENT-computed `<hash>` via getAiChangeContentSignature — see tools/project-context.js, the user-provided UI source).
+2. `backend/context-plan` — {prompt, history, conversation_summary, project_revision, active_file, references[], files: [] if index_id, index_id, db_name} → returns {context_id, requested_files, complete}. **Context plans EXPIRE** (410 "missing or expired") — plan fresh per session or re-plan on 409/410.
+3. `backend/generate` — files[] = the PLANNED files' full content (+source_signature/content_signature fields), references[], context_id + project_revision + web_terminal_project_id, operation_mode auto (UI) / ask (chat answers).
+- Gotchas: files[] content without a valid context plan → hang/410; auto mode requires the backend's FILE-block output format (custom personas suppress it → "No file blocks were found"); ask+project truncated with preview flags (preview_log_read/local_preview/image_output belong to auto); @path references in the prompt drive the UI's reference parsing; upload/await = the UI's own directory-handle sync (headless calls should send content inline with a fresh plan).
+- Verified working models on the coding backend: deepseek-v4.1-flash, glm-5.3 (frontier keys broken server-side).
 
 ## Debug/log ability
 
@@ -74,3 +86,4 @@ Run: `npm run dev` (token printed) · `npm test` · `npm run measure` · `npm ru
 - 2026-12-27: M0 code written and green; measure budgets recorded; PROGRESS.md + tools/neon_review.mjs + src/shared/log.ts created.
 - 2026-12-27: neon core review (3 groups via custom script, 0 retries needed) → 8 findings applied (2 BLOCKERs: Host-header allowlist, dangling-symlink escape; write TOCTOU + temp hygiene; fd-anchored reads; measure-walk hardening). Re-verified: tsc/build/13 tests/measure all green. Next: M1 (buffer journal → tabs/sessions → tree → multiplexed fs-events WS).
 - 2026-12-27: git initialized (pre-existing repo, master→main), M0 committed `6f02bad` + tag `m0-green` (48 files); branch `m1-journal-sessions` created; **planm1.md** written (PR-scoped M1 plan: journal, sessions/tabs single-view, tree, multiplexed ws, DoD, test plan, commit strategy).
+- 2026-12-27 (late): coding-backend headless flow UNLOCKED (context-index → context-plan → generate; identity from usageToken claims; captured payloads in tools/logs/payload-ds.jsonl + window.__cap via CDP hook; user-provided UI sources in tools/*.js incl. project-context.js). hanchat_code route still flaky (context-plan expiry + FILE-block validation) — neon inline (ask.php) remains the reliable core-code route. M1 commits 1-3 landed (34/34 tests).
