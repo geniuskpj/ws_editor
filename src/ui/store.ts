@@ -55,7 +55,15 @@ export function createStore(initial: UiState): {
       if (notifying) return; // re-entrant: applied after the current drain (neon R5-3)
       notifying = true;
       try {
+        let rounds = 0;
         while (queued.length > 0) {
+          if (rounds >= 100) {
+            // a subscriber that updates on every notification would spin forever
+            console.error("[store] update loop cap reached — dropping", queued.length, "queued updates");
+            queued.length = 0;
+            break; // reviewer-2 #8
+          }
+          rounds += 1;
           const f = queued.shift();
           if (f === undefined) continue;
           const next = f(state);
@@ -69,6 +77,11 @@ export function createStore(initial: UiState): {
     },
     subscribe(fn: (s: UiState) => void): () => void {
       subscribers.add(fn);
+      // late subscriber receives the current state on the next microtask
+      // (reviewer-2 #9)
+      queueMicrotask(() => {
+        if (subscribers.has(fn)) fn(state);
+      });
       return () => subscribers.delete(fn);
     },
   };
@@ -108,7 +121,8 @@ export function closeTab(s: UiState, wid: string, path: string): UiState {
   if (tabs.length === s.tabs.length) return s; // nothing closed (neon R5-5)
   const activeGone = s.activePath === path && s.activeWid === wid;
   if (!activeGone) return { ...s, tabs };
-  const next = tabs.length > 0 ? tabs[tabs.length - 1] : null;
+  // fall back to the most recently used remaining tab, not array order (reviewer-2 #11)
+  const next = tabs.reduce<TabInfo | null>((best, t) => (best === null || t.lastUseMs > best.lastUseMs ? t : best), null);
   return { ...s, tabs, activeWid: next?.wid ?? s.activeWid, activePath: next?.path ?? null };
 }
 
@@ -122,17 +136,19 @@ export function touch(s: UiState, wid: string, path: string): UiState {
 
 export function markDirty(s: UiState, wid: string, path: string, rawBytes: number): UiState {
   const t = findTab(s, wid, path);
-  if (t === undefined || (t.dirty && t.rawBytes === rawBytes)) return s; // neon R5-5
+  if (t === undefined || (t.dirty && t.rawBytes === rawBytes && !t.journaled)) return s; // neon R5-5 + reviewer-2 #10
   return {
     ...s,
     tabs: s.tabs.map((x) =>
-      x === t ? { ...x, dirty: true, rawBytes, lastUseMs: Date.now() } : x,
+      x === t ? { ...x, dirty: true, journaled: false, rawBytes, lastUseMs: Date.now() } : x,
     ),
   };
 }
 
 /** Call ONLY after the upstream journal DELETE is confirmed (BufferManager
- *  .onSaved ordering, neon R5-1). */
+ *  .onSaved ordering, neon R5-1). OWNERSHIP RULE (reviewer-2 #12): tab flags are
+ *  mastered by BufferManager — it emits onTabChange snapshots; UI code applies
+ *  them via these reducers and never writes flags directly. */
 export function markSaved(s: UiState, wid: string, path: string, mtimeMs: number, size: number): UiState {
   const t = findTab(s, wid, path);
   if (t === undefined) return s; // neon R5-5

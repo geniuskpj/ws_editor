@@ -1,10 +1,13 @@
 /** Buffer manager over ONE EditorView (plan.md §9 Q3, §12): hot set with a
  *  byte-budget LRU, size-scaled journal writes with a max-wait ceiling, dirty
- *  buffers evicted only after the journal entry is persisted.
- *  Concurrency (neon review-r3, all applied): per-key op serialization, rev
- *  generation guard on journal flush (a markDirty during an in-flight PUT
- *  invalidates the stale ACK), in-flight load dedupe + close/open generation
- *  guard, eviction re-validation after awaits, browser-safe byte counting. */
+ *  buffers persisted before any drop.
+ *  Concurrency (neon r3 + deepseek reviewer-2, all applied): per-key op
+ *  serialization, dirtyGen guards on journal AND save ACKs, in-flight load
+ *  dedupe + generation invalidation, close() persists dirty text, flush
+ *  failure re-arms a retry timer, eviction re-validates after awaits, map
+ *  cleanup on settle, ownership rule: BufferManager is the tab-state MASTER —
+ *  it emits onTabChange snapshots; the caller applies them to the store and
+ *  never writes tab flags directly. */
 import {
   DEBOUNCE_MAX_WAIT_MS,
   debounceFor,
@@ -31,7 +34,7 @@ export interface BufferRecord {
   mtimeBase: number;
   sizeBase: number;
   rev: number;
-  /** bumped on every local edit batch — journal ACKs validate against it */
+  /** bumped on every local edit batch — journal/save ACKs validate against it */
   dirtyGen: number;
   rawBytes: number;
   lastUseMs: number;
@@ -44,13 +47,12 @@ export interface BufferRecord {
 export interface BufferManagerOpts {
   budgetEffectiveBytes: number;
   openFile: (wid: string, path: string) => Promise<LoadResult>;
-  /** Persist the journal entry for this buffer (PUT /api/journal/entry). */
   onJournal: (tab: TabInfo, text: string) => Promise<void>;
-  /** Journal ack = the real file was saved → delete the journal entry. */
   onSaved: (tab: TabInfo) => Promise<void>;
-  /** Injectable wait (ms) before a journal flush — tests use tiny values. */
+  /** Ownership rule (reviewer-2 #12): emit the authoritative TabInfo after every
+   *  record mutation; the caller applies it to the store via reducers only. */
+  onTabChange?: (tab: TabInfo) => void;
   journalWaitMs?: (bytes: number) => number;
-  /** Optional sink for journal failures (default: console.error). */
   onJournalError?: (err: unknown) => void;
 }
 
@@ -72,11 +74,8 @@ export class BufferManager {
   #hot = new Map<string, BufferRecord>();
   #timers = new Map<string, { timer: ReturnType<typeof setTimeout>; firstDirtyMs: number }>();
   #active: { wid: string; path: string } | null = null;
-  /** per-key in-flight load promises (dedupe concurrent opens) */
   #loads = new Map<string, Promise<LoadResult>>();
-  /** per-key generation counters — close()/re-open invalidate async results */
   #gens = new Map<string, number>();
-  /** per-key journal op queues — onSaved never races an in-flight onJournal */
   #journalOps = new Map<string, Promise<void>>();
   readonly #opts: BufferManagerOpts;
 
@@ -104,11 +103,15 @@ export class BufferManager {
     return `${wid}\u0000${path}`;
   }
 
-  /** serialize per-key journal ops so onSaved never races onJournal (neon R-4). */
+  /** serialize per-key journal ops (reviewer-2 #4). */
   #withJournalOp<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.#journalOps.get(key) ?? Promise.resolve();
     const next = prev.then(fn, fn);
-    this.#journalOps.set(key, next.then(() => undefined, () => undefined));
+    const settled = next.then(() => undefined, () => undefined);
+    this.#journalOps.set(key, settled);
+    settled.then(() => {
+      if (this.#journalOps.get(key) === settled) this.#journalOps.delete(key); // no growth (reviewer-2 #5)
+    });
     return next;
   }
 
@@ -126,15 +129,17 @@ export class BufferManager {
     let inFlight = this.#loads.get(key);
     if (inFlight === undefined) {
       inFlight = this.#opts.openFile(wid, path);
-      this.#loads.set(key, inFlight.finally(() => this.#loads.delete(key)));
+      // the tracked promise must never reject unhandled (reviewer-2 #1)
+      const tracked = inFlight.finally(() => this.#loads.delete(key));
+      tracked.catch(() => {});
+      this.#loads.set(key, tracked);
     }
     const loaded = await inFlight;
-    // close()/re-open bumped the generation while we loaded → discard
     if ((this.#gens.get(key) ?? 0) !== gen) {
-      return loaded;
+      return loaded; // close()/re-open invalidated this load (reviewer-2 #3)
     }
     if (this.#hot.has(key)) {
-      const rec = this.#hot.get(key) as BufferRecord; // a racing open already cached it
+      const rec = this.#hot.get(key) as BufferRecord;
       if (this.#active !== null && this.#active.wid === wid && this.#active.path === path) {
         this.#applyToView(rec);
       }
@@ -156,6 +161,7 @@ export class BufferManager {
       journaled: false,
     };
     this.#hot.set(key, rec);
+    this.#opts.onTabChange?.(tabInfoOf(rec));
     if (this.#active !== null && this.#active.wid === wid && this.#active.path === path) {
       this.#applyToView(rec);
     }
@@ -163,13 +169,15 @@ export class BufferManager {
     return loaded;
   }
 
-  /** Activate an already-loaded buffer without reloading. */
-  activate(wid: string, path: string): void {
+  /** Activate a loaded buffer; false when not in the hot set (caller should open). */
+  activate(wid: string, path: string): boolean {
     const rec = this.#hot.get(this.#key(wid, path));
-    if (rec === undefined) return;
+    if (rec === undefined) return false; // explicit contract (reviewer-2 #6)
     this.#active = { wid, path };
     rec.lastUseMs = Date.now();
     this.#applyToView(rec);
+    this.#opts.onTabChange?.(tabInfoOf(rec));
+    return true;
   }
 
   #applyToView(rec: BufferRecord): void {
@@ -177,18 +185,21 @@ export class BufferManager {
     this.#view.setState({ doc: rec.text, cursor: rec.cursor, scroll: rec.scroll });
   }
 
-  /** Local edit → dirty + size-scaled journal schedule
-   *  (wait = min(debounceFor(bytes), DEBOUNCE_MAX_WAIT_MS since first dirty)). */
   markDirty(wid: string, path: string, text: string): void {
     const key = this.#key(wid, path);
     const rec = this.#hot.get(key);
     if (rec === undefined) return;
+    if (rec.dirty && rec.text === text) {
+      rec.lastUseMs = Date.now(); // identical batch — no gen bump (reviewer-2 #7)
+      return;
+    }
     rec.text = text;
     rec.rawBytes = utf8Encoder.encode(text).length;
     rec.dirty = true;
     rec.journaled = false;
-    rec.dirtyGen += 1; // invalidates any in-flight journal ACK (neon R-1)
+    rec.dirtyGen += 1;
     rec.lastUseMs = Date.now();
+    this.#opts.onTabChange?.(tabInfoOf(rec));
     const wait = Math.min(this.#waitMs(rec.rawBytes), DEBOUNCE_MAX_WAIT_MS);
     const existing = this.#timers.get(key);
     if (existing !== undefined) {
@@ -196,8 +207,7 @@ export class BufferManager {
       const remaining = Math.max(0, DEBOUNCE_MAX_WAIT_MS - elapsed);
       if (remaining > 0) {
         clearTimeout(existing.timer);
-        const next = Math.min(wait, remaining); // never postpone past the ceiling (neon R-7)
-        existing.timer = setTimeout(() => void this.#journalFlush(wid, path), next);
+        existing.timer = setTimeout(() => void this.#journalFlush(wid, path), Math.min(wait, remaining));
       }
       return;
     }
@@ -220,20 +230,22 @@ export class BufferManager {
       try {
         await this.#opts.onJournal(tabInfoOf(rec), snapText);
       } catch (err) {
-        rec.journaled = false; // stays dirty; retried on the next edit
-        (this.#opts.onJournalError ?? ((e: unknown) => logError(e)))(err);
+        rec.journaled = false;
+        (this.#opts.onJournalError ?? ((e: unknown) => console.error("[buffers] journal failed:", e)))(err);
+        // re-arm a retry so the buffer is not orphaned unjournaled (reviewer-2 #4)
+        this.#timers.set(key, {
+          timer: setTimeout(() => void this.#journalFlush(wid, path), 5_000),
+          firstDirtyMs: Date.now(),
+        });
         return;
       }
-      // ACK applies only if no edit landed while the PUT was in flight (neon R-1)
       if (this.#hot.get(key) === rec && rec.dirty && rec.dirtyGen === snapGen) {
         rec.journaled = true;
+        this.#opts.onTabChange?.(tabInfoOf(rec));
       }
     });
   }
 
-  /** Real file saved → journal entry deleted upstream; buffer goes clean.
-   *  Runs serialized after any in-flight journal PUT; also handles the
-   *  buffer-evicted-while-saving case (neon R-4). */
   async onSaved(wid: string, path: string, mtimeMs: number, size: number): Promise<void> {
     const key = this.#key(wid, path);
     const timer = this.#timers.get(key);
@@ -241,19 +253,28 @@ export class BufferManager {
       clearTimeout(timer.timer);
       this.#timers.delete(key);
     }
+    const snapGen = this.#hot.get(key)?.dirtyGen;
     await this.#withJournalOp(key, async () => {
       const rec = this.#hot.get(key);
       if (rec !== undefined) {
         rec.mtimeBase = mtimeMs;
         rec.sizeBase = size;
-        rec.dirty = false;
-        rec.journaled = false;
-        rec.rev += 1;
+        // edits during the save round-trip stay dirty (reviewer-2 #3)
+        if (rec.dirtyGen === snapGen) {
+          rec.dirty = false;
+          rec.journaled = false;
+        }
+        this.#opts.onTabChange?.(tabInfoOf(rec));
+        await this.#opts.onSaved(tabInfoOf(rec));
+      } else {
+        // buffer evicted while saving — still ack the upstream journal delete
+        await this.#opts.onSaved({ wid, path, mtimeBase: mtimeMs, sizeBase: size, dirty: false, journaled: false, lastUseMs: 0, rawBytes: size });
       }
-      await this.#opts.onSaved({ wid, path, mtimeBase: mtimeMs, sizeBase: size, dirty: false, journaled: false, lastUseMs: 0, rawBytes: size });
     });
   }
 
+  /** Close: persist unsaved text BEFORE dropping (reviewer-2 #2); the journal
+   *  write is fire-and-forget with an error sink; ownership snapshot emitted. */
   close(wid: string, path: string): void {
     const key = this.#key(wid, path);
     const timer = this.#timers.get(key);
@@ -261,10 +282,19 @@ export class BufferManager {
       clearTimeout(timer.timer);
       this.#timers.delete(key);
     }
-    this.#gens.set(key, (this.#gens.get(key) ?? 0) + 1); // invalidate in-flight loads
-    this.#hot.delete(key);
+    this.#gens.set(key, (this.#gens.get(key) ?? 0) + 1);
+    const rec = this.#hot.get(key);
+    if (rec !== undefined) {
+      if (rec.dirty && !rec.journaled) {
+        void this.#withJournalOp(key, async () => {
+          await this.#opts.onJournal(tabInfoOf(rec), rec.text);
+          rec.journaled = true;
+        }).catch((err) => this.#opts.onJournalError?.(err));
+      }
+      this.#hot.delete(key);
+    }
     if (this.#active !== null && this.#active.wid === wid && this.#active.path === path) {
-      this.#active = null; // closed buffer is no longer active (neon R-8)
+      this.#active = null;
     }
   }
 
@@ -272,7 +302,6 @@ export class BufferManager {
     return this.#timers.size;
   }
 
-  /** Evict per evictCandidates; re-validate after each await (neon R-2). */
   async evictIfOverBudget(): Promise<string[]> {
     const hot = [...this.#hot.values()].map((rec) => ({
       key: this.#key(rec.wid, rec.path),
@@ -290,9 +319,14 @@ export class BufferManager {
       if (this.#active !== null && this.#active.wid === rec.wid && this.#active.path === rec.path) continue;
       const snapGen = rec.dirtyGen;
       if (rec.dirty && !rec.journaled) {
-        await this.#withJournalOp(key, async () => {
-          await this.#opts.onJournal(tabInfoOf(rec), rec.text);
-        });
+        try {
+          await this.#withJournalOp(key, async () => {
+            await this.#opts.onJournal(tabInfoOf(rec), rec.text);
+          });
+        } catch (err) {
+          (this.#opts.onJournalError ?? ((e: unknown) => console.error("[buffers] journal failed:", e)))(err);
+          continue; // not persisted → not evicted (reviewer-2 #4)
+        }
         if (this.#hot.get(key) !== rec || rec.dirtyGen !== snapGen) continue; // raced
         rec.journaled = true;
       }
@@ -303,11 +337,8 @@ export class BufferManager {
       }
       this.#hot.delete(key);
       actuallyEvicted.push(key);
+      this.#opts.onTabChange?.({ ...tabInfoOf(rec), journaled: rec.journaled });
     }
     return actuallyEvicted;
   }
-}
-
-function logError(err: unknown): void {
-  console.error("[buffers] journal failed:", err instanceof Error ? err.message : String(err));
 }
