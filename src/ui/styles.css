@@ -17,3 +17,264 @@ button:hover { border-color: var(--accent); }
 .editor-host { flex: 1; min-height: 0; overflow: hidden; }
 .cm-editor { height: 100%; }
 .cm-editor.cm-focused { outline: none; }
+
+/* --- M1 shell additions (neon) --- */
+/* Main split layout */
+.main-split {
+  display: flex;
+  flex-direction: row;  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}.main-col {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* File tree sidebar */
+.filetree {
+  width: 220px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border);
+  overflow: auto;
+  font-size: 12px;
+  padding: 4px;
+  background: var(--bg);
+}
+
+.ft-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  cursor: pointer;
+  border-radius: 4px;
+  user-select: none;
+}
+
+.ft-row:hover {  background: #1c2027;
+}
+
+.ft-dir-glyph {
+  width: 14px;
+  flex-shrink: 0;
+  text-align: center;  color: #8b93a1;
+}
+
+.ft-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ft-selected,
+.ft-selected:hover {
+  background: #243040;
+  color: var(--accent);
+}
+
+/* Tab strip */
+.tabs {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 4px 6px 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.tabs-strip {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  gap: 2px;
+  align-items: flex-end;
+}
+
+.tabs-truncated {  flex-shrink: 0;
+  padding: 4px 2px;
+  font-size: 12px;
+  color: #8b93a1;
+  user-select: none;
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-bottom: none;  border-radius: 6px 6px 0 0;
+  cursor: pointer;
+  background: #1c2027;
+  color: #a0a8b7;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.tab:hover {
+  background: #232832;
+  color: var(--fg);
+}
+
+.tab-active,
+.tab-active:hover {
+  background: var(--bg);
+  border-color: var(--accent);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.tab-dirty {
+  color: #e5b567;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.tab-close {
+  border: none;
+  background: transparent;
+  color: #8b93a1;
+  padding: 0 2px;  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.tab-close:hover {
+  color: #e06c75;}
+
+.tabs-refresh {
+  flex-shrink: 0;
+  align-self: center;
+  margin-bottom: 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: #8b93a1;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tabs-refresh:hover {
+  color: var(--fg);
+  border-color: var(--accent);
+  background: #1c2027;
+}
+
+.tabs-refresh:active {
+  background: #243040;
+}
+
+/* Recovery banner panel */
+.recovery-panel {
+  width: 100%;
+  box-sizing: border-box;
+  background: #2a2320;
+  border: 1px solid #665;
+  padding: 8px;
+  font-size: 12px;
+  color: var(--fg);
+}
+
+.recovery-header {
+  display: flex;
+  justify-content: space-between;  align-items: center;
+  margin-bottom: 6px;
+}
+
+.recovery-title {
+  font-weight: 600;
+}
+
+.recovery-close {
+  border: 1px solid #665;
+  border-radius: 4px;
+  background: transparent;
+  color: #8b93a1;
+  padding: 2px 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.recovery-close:hover {
+  color: var(--fg);
+  border-color: var(--fg);
+}.recovery-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.recovery-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid #3a3328;
+}
+
+.recovery-item:last-child {
+  border-bottom: none;
+}
+
+.recovery-path {
+  font-family: monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recovery-time,
+.recovery-size {
+  color: #8b93a1;
+  white-space: nowrap;
+}
+
+.recovery-drift {
+  color: #e5b567;
+  font-size: 11px;
+}
+
+.recovery-restore,
+.recovery-discard {
+  border-radius: 4px;
+  background: transparent;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.recovery-restore {
+  border: 1px solid #98c379;
+  color: #98c379;
+}
+
+.recovery-restore:hover {
+  background: rgba(152, 195, 121, 0.15);
+}
+
+.recovery-discard {
+  border: 1px solid #e06c75;
+  color: #e06c75;
+}
+
+.recovery-discard:hover {
+  background: rgba(224, 108, 117, 0.15);
+}
+
+.recovery-discard-armed,
+.recovery-discard-armed:hover {
+  background: #e06c75;
+  border-color: #e06c75;
+  color: #14161a;
+  font-weight: 700;
+}
