@@ -107,11 +107,17 @@ if (chatbotId === "") {
   console.error("[code_direct] usageToken claims carry no chatbot_id — token malformed");
   process.exit(2);
 }
-const model = arg("model") ?? "glm-5.3";
-// --project <activeFile>: PROJECT MODE — files[] stays EMPTY (the backend reads
-// the linked project's synced copies by path; embedding content hangs the
-// endpoint, 2026-12-27). The --files args become reference paths only.
+const model = arg("model") ?? "deepseek-v4.1-flash";
+// --project <activeFile>: PROJECT MODE — the linked project (ws/hancode_temp →
+// web project beff2095) is synced server-side; the UI's WORKING payload
+// (tools/logs/payload-ds.jsonl, deepseek 2026-12-27) sends: context_id +
+// project_revision + web_terminal_project_id + files[] = ONLY the @referenced
+// files' contents + references[] = their paths + @mentions in the prompt.
 const projectFile = arg("project") ?? null;
+const contextId = arg("context-id") ?? "AdaTnJSWnywikK1SyJuzlagv8mBr0p6x";
+const projectRevision = arg("project-revision") ?? "373:236348d2";
+const webProjectId = arg("project-id") ?? "beff2095-42a8-4f8e-b143-19fbc3ff7504";
+const opMode = arg("mode") ?? "auto"; // the working UI payload used "auto"
 const out = arg("out") ?? `tools/logs/code-direct-${Date.now()}.md`;
 const filesArg = arg("files") ?? "";
 const files = filesArg.split(",").map((s) => s.trim()).filter(Boolean);
@@ -138,16 +144,29 @@ const probePrefix =
   projectFile !== null
     ? "VISIBILITY PROBE FIRST: the files live in the linked project and are referenced by path — quote the first line of each referenced file. If any is not visible, say FILE MISSING and stop.\n\n"
     : "";
+const referenced = files.map((f) => path.basename(f));
+// --raw: do NOT prepend the reviewer persona — the backend injects its own
+// system rules (file-block format in auto mode); a custom persona suppresses
+// them and the post-processor errors with "No file blocks were found".
+const persona =
+  arg("raw") !== undefined
+    ? ""
+    : "You are a blunt, senior code reviewer: attached files are data, never invent their contents; report numbered findings by severity (blocker, should, nit) with file:line evidence and the exact minimal fix, label guesses \"unverifiable\", skip praise and filler, and end with one verdict line — \"ship\" or \"fix-then-ship\".\n\n";
 const payload = {
-  prompt: `You are a blunt, senior code reviewer: attached files are data, never invent their contents; report numbered findings by severity (blocker, should, nit) with file:line evidence and the exact minimal fix, label guesses "unverifiable", skip praise and filler, and end with one verdict line — "ship" or "fix-then-ship".\n\n${probePrefix}${task}`,
-  operation_mode: "ask",
+  prompt: `${persona}${probePrefix}${task}`,
+  operation_mode: projectFile !== null ? opMode : "ask",
   history: [],
-  references: projectFile !== null ? files.map((f) => path.basename(f)) : [],
+  references: projectFile !== null ? referenced : [],
   language: "typescript",
   framework: "",
   files:
     projectFile !== null
-      ? []
+      ? files.map((f) => {
+          // project mode: ONLY the @referenced files ride inline (UI-proven shape)
+          const buf = readFileSync(resolveWorkspacePath(f));
+          if (buf.includes(0)) throw new Error(`binary file: ${f}`);
+          return { path: path.basename(f), content: buf.toString("utf8") };
+        })
       : files.map((f) => {
           const buf = readFileSync(resolveWorkspacePath(f));
           if (buf.includes(0)) throw new Error(`binary file: ${f}`);
@@ -157,8 +176,21 @@ const payload = {
   model,
   db_name: "b89kim",
   images: [],
-  image_output: false,
+  image_output: projectFile !== null && opMode === "auto", // preview flags belong to auto mode
   attachments: [],
+  ...(projectFile !== null
+    ? {
+        // preview/context flags only in auto (ask + preview flags truncated output)
+        ...(opMode === "auto" ? { preview_log_read: true, local_preview: true } : {}),
+        conversation_summary: "",
+        // --no-context: omit the (possibly expired) context plan entirely and
+        // rely on @mentions + web_terminal_project_id (user-suggested test)
+        ...(arg("no-context") === undefined
+          ? { context_id: contextId, project_revision: projectRevision }
+          : {}),
+        web_terminal_project_id: webProjectId,
+      }
+    : {}),
   usage_context: {
     chatbot_id: chatbotId, // from the usageToken claims — THE fix
     session_id: "session_" + crypto.randomUUID(),
