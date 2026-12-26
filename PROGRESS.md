@@ -12,7 +12,7 @@
 | plan.md | v0 complete — D1–D8 decisions, §9 journal/sync, §10 M0 plan, §11 dual-transport, §12 UI shell/perf |
 | M0 scaffold code | **complete & green + security-hardened**: tsc ✓ · build ✓ · budgets PASS (ui 277KB raw/78KB brotli, server 824KB) · tests 13/13 |
 | M0 pending | ssh2×Bun spike (needs `npm i -D ssh2` + sshd target); D07/D08 bun compile (bun NOT installed locally — verify in CI or after install) |
-| Core-logic review | **DONE via tools/neon_review.mjs** (3 groups, all complete). Applied: Host-header removed from Origin allowlist (DNS rebinding); dangling-symlink rejection + root-realpath enforcement in resolveContained; ELOOP→403; withinRoot "..foo" fix; timingSafeEqual token compare (sha256 digests); query-token only on WS; write() per-path mutex + pre-rename mtime re-check + "wx" temp + randomBytes name; read() fd-anchored (O_NOFOLLOW, isFile, +1 bound); delete/rename root protection + rename no-clobber 409 + lstat for symlinks; list() hides .wstmp-* + symlink classification; mapFsError no abs-path leak + EEXIST/ENOTEMPTY/ELOOP mapping; measure walk: JS-only + hasOwn + external flag + empty-set guard. DEFERRED: full fd-anchored TOCTOU (O_NOFOLLOW is best-effort on Windows) — documented in code |
+| Core-logic review | **DONE via ws/hanchat_ui_test/neon_review.mjs** (3 groups, all complete). Applied: Host-header removed from Origin allowlist (DNS rebinding); dangling-symlink rejection + root-realpath enforcement in resolveContained; ELOOP→403; withinRoot "..foo" fix; timingSafeEqual token compare (sha256 digests); query-token only on WS; write() per-path mutex + pre-rename mtime re-check + "wx" temp + randomBytes name; read() fd-anchored (O_NOFOLLOW, isFile, +1 bound); delete/rename root protection + rename no-clobber 409 + lstat for symlinks; list() hides .wstmp-* + symlink classification; mapFsError no abs-path leak + EEXIST/ENOTEMPTY/ELOOP mapping; measure walk: JS-only + hasOwn + external flag + empty-set guard. DEFERRED: full fd-anchored TOCTOU (O_NOFOLLOW is best-effort on Windows) — documented in code |
 | Next milestone | M1: file tree + tabs (ONE EditorView via setState) + buffer journal (streaming sha256/NUL, size-scaled debounce) per plan §9/§12 |
 
 ## What exists (M0 code)
@@ -27,22 +27,14 @@ test/{scaffold,spike,size,containment}.test.ts (13) · docs/{m0,compatibility,bu
 
 Run: `npm run dev` (token printed) · `npm test` · `npm run measure` · `npm run spike -- --host ... --user ...`
 
-## Tooling lessons (VERIFIED — do not relearn)
+## HanChat / model-backend tooling
 
-- **Extension edits need a pi/server RESTART to apply** (user-confirmed 2026-12-27). hanchat.ts fixes pending restart: workspace-relative path resolution (pi.cwd), coding-backend 45s idle guard + 180s timeout, `model_info` frame capture. Until then: absolute paths only, and coding-backend calls still hang.
-- **BACKUP BEFORE EDIT** (user rule): copy the file to `.pi/extensions/backup/<name>.<date>-<note>.ts` (or `<file>.bak-<note>`) before modifying. Backups dir exists.
-- **NO trivial probes** (user rule): every ask.php/coding call must carry real work — bundle diagnostics into substantive requests; verify outcomes via the coding/chat LOG pages over CDP (zero quota) instead of test calls.
-- **CDP log check**: `https://b89kim.han.kr/ai/codinglog.htm` shows per-call model + token columns — `-` = failed generation. Zero-quota verification of backend health.
-- **Coding backend OUTAGE (2026-12-27)**: backend default model = `claude-haiku-4-5` (coding-foundation.js:2 `BACKEND_DEFAULT_MODEL_IDS`, model-selection.js:205) and Anthropic is down → ALL fallbacks die (every haiku row in codinglog shows `-`). Our aborted calls NEVER logged → /backend/generate hangs before dispatch, regardless of payload size. Verified working Dec 25: grok-4.7 (#179), gemma4-26b (#176). hanchat_code route = unusable until backend recovers; use **tools/neon_review.mjs** (ask.php neon) or hanchat-inline for core-code asks.
-- **ask.php (hanchat)**: multi-turn needs follow-up in 3–5s → unusable; prompts are ONE-SHOT, self-contained, ≤10k chars, template `# background summary / # Questions, Request. / # response format`, hard output cap + sentinel line.
-- **Refusal recipe (verified)**: `instruction: "19"` + public-service framing line in background → no more scope refusals. On any fallback/refusal reply: WAIT minutes, never instant-retry (each attempt burns a turn).
-- **Neon 503s frequently (high demand)** → neon_review.mjs retries with **10s delay** on 503/500/timeout/empty/fallback (max 5 attempts, fresh session each); 429 = quota → abort, never retry.
-- **helium**: id NOT in ws/catalog_dump.json — do NOT guess (invalid id ladders into other models' quotas). Ask the user for the exact id before first use.
-- **bun NOT installed locally** — compile column verified in CI or after installing Bun 1.4.x.
-- **node --test + tsx**: use quoted glob `"test/*.test.ts"` (tsx resolve hook breaks directory args).
-- esbuild postinstall sandboxed → `allowScripts` in package.json (esbuild@0.25.12 + 0.28.2).
-- TS gotchas (@types/node 24): `readdir(..., {withFileTypes:true})` type inference breaks via `Awaited<ReturnType<>>` annotation — chain `.catch()` instead; test helpers must not be shadowed by local `const` of the same name (esbuild TDZ error shows the RENAMED binding, e.g. "hot2").
-- Fixed bugs worth remembering: serveStatic "/" empty-path 503; metafile output keys are repo-relative (no dist prefix join); validateRel must map "." → root.
+MOVED to **ws/hanchat_ui_test/** (STATUS.md there = current status + usage):
+neon_review.mjs, code_direct.mjs, replay_generate.mjs, tasks/, logs/, ui-sources/,
+plus all ask.php / coding-backend lessons (model matrix, context-plan recipe,
+retry policies, refusal recipe). Rule reminders kept here:
+- BACKUP BEFORE EDIT (user rule) · NO trivial probes (user rule) ·
+- hanchat.ts edits pending next pi restart: path fix, idle guard, glm-5.3 default + fallback chain.
 
 ## M1 progress (branch m1-journal-sessions)
 
@@ -52,32 +44,12 @@ Run: `npm run dev` (token printed) · `npm test` · `npm run measure` · `npm ru
 - Remaining M1: commit 4 = tabs/session switcher UI (wire store+BufferManager into App.tsx) + file tree + recovery panel; commit 5 = conflict UX + perf marks; commit 6 = polish. Then PR `m1-journal-sessions` → main.
 - hanchat.ts edits pending NEXT pi restart: workspace-root path resolution, 45s idle guard + 180s timeout, model_info capture, CODE_DEFAULT_MODEL glm-5.3 + fallback chain (deepseek-v4.1-flash → gpt-6.2-sol → gpt-6.3-astra).
 
-### Coding-backend headless recipe (UNLOCKED 2026-12-27, tools/code_direct.mjs + replay_generate.mjs)
-
-The UI's working generate payload (captured: tools/logs/payload-ds.jsonl + window.__cap) needs:
-1. `backend/context-index` — declare the linked project's file list (paginated ops: file/delete; index_id returned; project_revision = CLIENT-computed `<hash>` via getAiChangeContentSignature — see tools/project-context.js, the user-provided UI source).
-2. `backend/context-plan` — {prompt, history, conversation_summary, project_revision, active_file, references[], files: [] if index_id, index_id, db_name} → returns {context_id, requested_files, complete}. **Context plans EXPIRE** (410 "missing or expired") — plan fresh per session or re-plan on 409/410.
-3. `backend/generate` — files[] = the PLANNED files' full content (+source_signature/content_signature fields), references[], context_id + project_revision + web_terminal_project_id, operation_mode auto (UI) / ask (chat answers).
-- Gotchas: files[] content without a valid context plan → hang/410; auto mode requires the backend's FILE-block output format (custom personas suppress it → "No file blocks were found"); ask+project truncated with preview flags (preview_log_read/local_preview/image_output belong to auto); @path references in the prompt drive the UI's reference parsing; upload/await = the UI's own directory-handle sync (headless calls should send content inline with a fresh plan).
-- **Coding-backend model matrix (tested 2026-12-27, tools/code_direct.mjs + codinglog.htm)**:
-
-| Model | Status | Behavior |
-|---|---|---|
-| deepseek-v4.1-flash | ✅ WORKS | 3 complete runs incl. full commit-4 output (13,147 out-tok, codinglog #215) |
-| glm-5.3 | ✅ WORKS | small asks; 1.1KB honest FILE MISSING refusal |
-| gemini-4-neon | ❌ HANGS | heartbeats only, no log entry → pre-dispatch queue stuck |
-| gpt-6.3-astra | ❌ HANGS | same |
-| gpt-6.2-astra | ❌ HANGS | same |
-| claude-opus-5-5 | ❌ 401 | clean stream-error: Anthropic `invalid x-api-key` (backend's key) |
-| gpt-6.2-sol | ❌ presumed | gpt family broken (older runs hang/empty) |
-
-- Client hardening from these tests: wall-clock deadline (heartbeats-only streams never hit the idle timeout), 503/5xx/timeout/empty retry ×5 with 10s delay, 401 → one token re-scrape, 429 abort, raw NDJSON stream capture to `.raw.ndjson` (project-mode file-change frames the text parser ignores).
-- Route rule: coding-backend asks → deepseek-v4.1-flash (large/code) or glm-5.3 (small); NEON reviews stay on ask.php (chat route) where neon works.
+(coding-backend recipe + model matrix moved to ws/hanchat_ui_test/STATUS.md)
 
 ## Debug/log ability
 
 - Editor server: `src/shared/log.ts` — console + daily file `data/logs/server-YYYYMMDD.log`; `WSEDIT_DEBUG=1` enables DEBUG level; wired into server onError, boot, watcher errors.
-- Neon review tooling: full JSONL meta log + raw responses under `tools/logs/` (per attempt: http status, bytes, duration, verdict).
+- Neon review tooling: full JSONL meta log + raw responses under `ws/hanchat_ui_test/logs/` (per attempt: http status, bytes, duration, verdict).
 
 ## Git / PR flow
 
@@ -96,8 +68,8 @@ The UI's working generate payload (captured: tools/logs/payload-ds.jsonl + windo
 
 - 2026-12-26: plan.md v0 (astra call 1, complete) → decisions D1–D7; M0 detail (astra call 2 via instruction-19 recipe) → §10; §9 journal/sync (neon design check) + user answers (30MB cap, warm 150ms, ≤100MB packaged); §11 dual-transport D8 (SSH + ws agent daemon); §12 UI shell (astra call 3: tmux sessions, no DB v1, REST-first, async-before-workers).
 - 2026-12-26: hanchat.ts header ladder comment fixed + mirrored to ext-loader.
-- 2026-12-27: M0 code written and green; measure budgets recorded; PROGRESS.md + tools/neon_review.mjs + src/shared/log.ts created.
+- 2026-12-27: M0 code written and green; measure budgets recorded; PROGRESS.md + ws/hanchat_ui_test/neon_review.mjs + src/shared/log.ts created.
 - 2026-12-27: neon core review (3 groups via custom script, 0 retries needed) → 8 findings applied (2 BLOCKERs: Host-header allowlist, dangling-symlink escape; write TOCTOU + temp hygiene; fd-anchored reads; measure-walk hardening). Re-verified: tsc/build/13 tests/measure all green. Next: M1 (buffer journal → tabs/sessions → tree → multiplexed fs-events WS).
 - 2026-12-27: git initialized (pre-existing repo, master→main), M0 committed `6f02bad` + tag `m0-green` (48 files); branch `m1-journal-sessions` created; **planm1.md** written (PR-scoped M1 plan: journal, sessions/tabs single-view, tree, multiplexed ws, DoD, test plan, commit strategy).
-- 2026-12-27 (late): coding-backend headless flow UNLOCKED (context-index → context-plan → generate; identity from usageToken claims; captured payloads in tools/logs/payload-ds.jsonl + window.__cap via CDP hook; user-provided UI sources in tools/*.js incl. project-context.js). hanchat_code route still flaky (context-plan expiry + FILE-block validation) — neon inline (ask.php) remains the reliable core-code route. M1 commits 1-3 landed (34/34 tests).
+- 2026-12-27 (late): coding-backend headless flow UNLOCKED (context-index → context-plan → generate; identity from usageToken claims; captured payloads in ws/hanchat_ui_test/logs/payload-ds.jsonl + window.__cap via CDP hook; user-provided UI sources in tools/*.js incl. project-context.js). hanchat_code route still flaky (context-plan expiry + FILE-block validation) — neon inline (ask.php) remains the reliable core-code route. M1 commits 1-3 landed (34/34 tests).
 - 2026-12-27 (late): code_direct VALIDATED end-to-end (deepseek full commit-4 delivery, codinglog #215) + model matrix tested (neon/astra hang, opus 401) + retry policy (503 ×5 @10s) + wall-clock deadline + raw NDJSON capture. Commit 4a landed (deepseek-generated tabs/recovery + store R5 hardening).

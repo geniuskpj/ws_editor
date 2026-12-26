@@ -167,7 +167,7 @@ Backend note: the coding backend (hanchat_code route) is currently DOWN (haiku-4
 
 ### 10.1 Coding-backend findings (2026-12-27, via CDP codinglog.htm + collected UI sources)
 
-- `files[]` with content HANGS /backend/generate pre-dispatch (UI never sends it: project mode is `files: []` + `active_file` + path `references`). Verified by tools/code_direct.mjs (identity from usageToken claims = correct chatbot c83e93d2; fresh token scrape + page reload on expiry).
+- `files[]` with content HANGS /backend/generate pre-dispatch (UI never sends it: project mode is `files: []` + `active_file` + path `references`). Verified by ws/hanchat_ui_test/code_direct.mjs (identity from usageToken claims = correct chatbot c83e93d2; fresh token scrape + page reload on expiry).
 - Path references resolve only against files the UI itself synced — copied .ts files returned FILE MISSING (project "temp" was created as python before they existed).
 - Frontier upstream keys broken server-side: Anthropic 401 `invalid x-api-key` relayed verbatim; gpt/gemini failing; **glm-5.3 + deepseek-v4.1-flash verified working** (codinglog #196/#199/#204). hanchat_code default/fallback chain update queued for next extension edit (backup rule: .pi/extensions/backup/).
 
