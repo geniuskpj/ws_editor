@@ -29,15 +29,25 @@ Run: `npm run dev` (token printed) · `npm test` · `npm run measure` · `npm ru
 
 ## Tooling lessons (VERIFIED — do not relearn)
 
+- **Extension edits need a pi/server RESTART to apply** (user-confirmed 2026-12-27). hanchat.ts fixes pending restart: workspace-relative path resolution (pi.cwd), coding-backend 45s idle guard + 180s timeout, `model_info` frame capture. Until then: absolute paths only, and coding-backend calls still hang.
+- **BACKUP BEFORE EDIT** (user rule): copy the file to `.pi/extensions/backup/<name>.<date>-<note>.ts` (or `<file>.bak-<note>`) before modifying. Backups dir exists.
+- **NO trivial probes** (user rule): every ask.php/coding call must carry real work — bundle diagnostics into substantive requests; verify outcomes via the coding/chat LOG pages over CDP (zero quota) instead of test calls.
+- **CDP log check**: `https://b89kim.han.kr/ai/codinglog.htm` shows per-call model + token columns — `-` = failed generation. Zero-quota verification of backend health.
+- **Coding backend OUTAGE (2026-12-27)**: backend default model = `claude-haiku-4-5` (coding-foundation.js:2 `BACKEND_DEFAULT_MODEL_IDS`, model-selection.js:205) and Anthropic is down → ALL fallbacks die (every haiku row in codinglog shows `-`). Our aborted calls NEVER logged → /backend/generate hangs before dispatch, regardless of payload size. Verified working Dec 25: grok-4.7 (#179), gemma4-26b (#176). hanchat_code route = unusable until backend recovers; use **tools/neon_review.mjs** (ask.php neon) or hanchat-inline for core-code asks.
 - **ask.php (hanchat)**: multi-turn needs follow-up in 3–5s → unusable; prompts are ONE-SHOT, self-contained, ≤10k chars, template `# background summary / # Questions, Request. / # response format`, hard output cap + sentinel line.
 - **Refusal recipe (verified)**: `instruction: "19"` + public-service framing line in background → no more scope refusals. On any fallback/refusal reply: WAIT minutes, never instant-retry (each attempt burns a turn).
-- **Coding backend (hanchat_code) TIMES OUT on larger payloads** (verified 2026-12-27: 4-file/14KB review aborted) → for neon reviews use **`tools/neon_review.mjs`** (custom script, ask.php route, files inline in body ≤9.5k chars/call, splits into groups).
 - **Neon 503s frequently (high demand)** → neon_review.mjs retries with **10s delay** on 503/500/timeout/empty/fallback (max 5 attempts, fresh session each); 429 = quota → abort, never retry.
 - **helium**: id NOT in ws/catalog_dump.json — do NOT guess (invalid id ladders into other models' quotas). Ask the user for the exact id before first use.
 - **bun NOT installed locally** — compile column verified in CI or after installing Bun 1.4.x.
 - **node --test + tsx**: use quoted glob `"test/*.test.ts"` (tsx resolve hook breaks directory args).
 - esbuild postinstall sandboxed → `allowScripts` in package.json (esbuild@0.25.12 + 0.28.2).
+- TS gotchas (@types/node 24): `readdir(..., {withFileTypes:true})` type inference breaks via `Awaited<ReturnType<>>` annotation — chain `.catch()` instead; test helpers must not be shadowed by local `const` of the same name (esbuild TDZ error shows the RENAMED binding, e.g. "hot2").
 - Fixed bugs worth remembering: serveStatic "/" empty-path 503; metafile output keys are repo-relative (no dist prefix join); validateRel must map "." → root.
+
+## M1 progress (branch m1-journal-sessions)
+
+- Commit 1 `34dd906` DONE: journal store (atomic wx+fsync+rename, per-key mutex, monotonic rev, DELETE tombstones, windowId sanitization, sweep/prune with 10min recent-protection) + buffer-logic pure fns (debounceFor + 15s ceiling, effectiveBytes ×8, evictCandidates tiers, isStaleLoad) — **27/27 tests green**. Neon review outcomes in planm1.md §11.
+- Next: commit 2 = journal REST routes (x-wsed-meta base64url header per planm1 §11) + multiplexed /api/ws/events with per-wid seq + resync watermark; commit 3 = store/sessions shell; 4 = buffer manager; 5 = tree/UX; 6 = polish.
 
 ## Debug/log ability
 

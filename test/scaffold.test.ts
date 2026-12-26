@@ -74,6 +74,33 @@ test("scaffold smoke SC-01..08", async (t) => {
   // containment 403 over HTTP
   assert.equal((await fetch(`${base}/api/ws/file?path=../outside.txt`, auth)).status, 403);
 
+  // journal REST round-trip (planm1.md §4): raw body + base64url meta header
+  const meta = Buffer.from(
+    JSON.stringify({ path: "jr.txt", mtimeMs: 1, size: 3, sha256: null, cursor: 0, scroll: 0 }),
+  ).toString("base64url");
+  const jput = await fetch(`${base}/api/journal/entry?wid=local&windowId=win-test`, {
+    ...auth,
+    method: "PUT",
+    headers: { authorization: "Bearer test-token", "content-type": "text/plain", "x-wsed-meta": meta },
+    body: "abc",
+  });
+  assert.equal(jput.status, 200);
+  assert.equal((await jput.json() as { rev: number }).rev, 1);
+  const jlist = await fetch(`${base}/api/journal/entries?wid=local&windowId=win-test`, auth);
+  assert.equal((await jlist.json() as { entries: unknown[] }).entries.length, 1);
+  const jdel = await fetch(`${base}/api/journal/entry?wid=local&windowId=win-test&path=jr.txt&rev=1`, {
+    ...auth,
+    method: "DELETE",
+  });
+  assert.equal(jdel.status, 200);
+  assert.equal((await jdel.json() as { removed: boolean }).removed, true);
+  // rev mismatch after removal -> 409
+  const jdel2 = await fetch(`${base}/api/journal/entry?wid=local&windowId=win-test&path=jr.txt&rev=1`, {
+    ...auth,
+    method: "DELETE",
+  });
+  assert.equal(jdel2.status, 409);
+
   // SC-08 embedded UI in packaged mode
   assets["/index.html"] = Buffer.from("<html>wsedit-embedded</html>").toString("base64");
   t.after(() => {

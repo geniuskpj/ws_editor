@@ -147,6 +147,30 @@ Neon reviewed the plan + produced the two core modules (session_c9c177a6, 4784 o
 
 Backend note: the coding backend (hanchat_code route) is currently DOWN (haiku-4.5 default dead; see codinglog.htm) — this core code came via neon on ask.php instead.
 
+### 11.1 Commit-2 review round (neon R1 routes / R2 events, 2026-12-27, all applied)
+
+| Finding | Disposition |
+|---|---|
+| [BLOCKER] journal meta.path/DELETE path: no traversal/absolute/null-byte validation | `normalizeRel` extracted from containment (pure, shared) and applied in all three routes |
+| [RISK] rev query `Number("")` → 0 and unsafe integers | strict `/^\d+$/` + `Number.isSafeInteger` |
+| [RISK] unbounded body buffering before size check | `content-length` pre-check + post-read byte check (full streaming decode deferred, loopback M1) |
+| [RISK] delayed stale PUT overwrites newer journal text | ACCEPTED as last-writer-wins FOR THE JOURNAL ONLY (recovery snapshot; the FILE save path has the real mtime conflict) — documented in routes.ts header |
+| [RISK] wid/windowId unvalidated | strict `[A-Za-z0-9_-]{1,128}` (they feed only the key hash, hygiene anyway) |
+| [BLOCKER] ensureWatch race: concurrent subscribes spawn duplicate watchers + leak unsubs | `watching` flag; releaseIfIdle also runs when the watch promise resolves after the last client left |
+| [BLOCKER] `new URL(req.url)` throws on malformed URLs → process crash | try/catch + socket.destroy |
+| [BLOCKER] `JSON.parse("null")` → `frame.t` TypeError → crash | parse into unknown + object guard |
+| [RISK] unhandled client 'error' events crash the process | `client.on("error", () => client.terminate())` |
+| [RISK] backpressure dropped resync/pong | only `fs` frames are droppable; resync/pong always send |
+| [RISK] resync sent before watch resolves → gap mutations lost | accepted M1 limitation: clients re-list on resync + manual refresh; documented in events.ts header |
+| [RISK] non-constant-time token compare | timingSafeEqual on raw byte buffers (events) |
+| [NIT] unsubscribe allocates idle WidState | state created only on subscribe |
+
+### 10.1 Coding-backend findings (2026-12-27, via CDP codinglog.htm + collected UI sources)
+
+- `files[]` with content HANGS /backend/generate pre-dispatch (UI never sends it: project mode is `files: []` + `active_file` + path `references`). Verified by tools/code_direct.mjs (identity from usageToken claims = correct chatbot c83e93d2; fresh token scrape + page reload on expiry).
+- Path references resolve only against files the UI itself synced — copied .ts files returned FILE MISSING (project "temp" was created as python before they existed).
+- Frontier upstream keys broken server-side: Anthropic 401 `invalid x-api-key` relayed verbatim; gpt/gemini failing; **glm-5.3 + deepseek-v4.1-flash verified working** (codinglog #196/#199/#204). hanchat_code default/fallback chain update queued for next extension edit (backup rule: .pi/extensions/backup/).
+
 ## 10. Explicitly carried to later milestones
 
 3-way merge view (M3+) · BroadcastChannel cross-window (M7) · rg search (M7) · terminal dock (M2,

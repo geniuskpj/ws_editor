@@ -1,0 +1,18 @@
+TASK: produce M1 "commit 2" core code for ws_editor. Attached: src/server.ts (current app factory) and src/journal/journal.ts (JournalStore, final). Constraints: TS strict (noUncheckedIndexedAccess, exactOptionalPropertyTypes, verbatimModuleSyntax), Hono 4, ws 8, Node >=24, NO new deps, match the attached style (AppError, log, requestGate reuse).
+
+PRODUCE (complete, compilable, no TODOs):
+
+(a) src/journal/routes.ts — `registerJournalRoutes(app: Hono, store: JournalStore): void` implementing:
+  - PUT /api/journal/entry?wid=&windowId=&rev= — body = RAW UTF-8 text (c.req.text()); metadata = ONE base64url-encoded JSON header `x-wsed-meta` ({path, mtimeMs, size, sha256, cursor, scroll}); validate: wid/windowId non-empty, meta parses, meta.path non-empty, body fits 30MB. Build JournalEntry {key:{wid,windowId,path:meta.path}, path:meta.path, base:{mtimeMs:meta.mtimeMs,size:meta.size,sha256:meta.sha256}, text, cursor:meta.cursor, scroll:meta.scroll, rev: finalRev, saved:false, updatedAt:Date.now()} where finalRev = (await store.peekRev(key)) + 1; call store.put; if {accepted:false} retry ONCE with peekRev+1 (concurrent winner), then 409 AppError.conflict. Success -> {saved:true, rev, path}.
+  - GET /api/journal/entries?wid=&windowId= -> store.list(windowId) filtered to entry.key.wid === wid -> {entries}.
+  - DELETE /api/journal/entry?wid=&windowId=&path=&rev= -> store.remove; rev mismatch -> 409; success -> {removed:true}.
+  - Errors via AppError (400/404/409) — same Response.json mapping style as server.ts.
+
+(b) src/hub/events.ts — `attachEventsHub(server: http server type from @hono/node-server serve(), workspace: LocalWorkspace, opts: {token: string; originExtra: readonly string[]; log}): WebSocketServer` that:
+  - creates WebSocketServer({noServer:true, maxPayload:64KB+4KB});
+  - handles "upgrade" for pathname /api/ws/events ONLY (others: socket.destroy()); Origin check WITHOUT trusting the Host header (buildAllowlist(originExtra) + parseOrigin + isLoopbackHost + originAllowed — loopback origins always trusted); token via ?token= query;
+  - per-wid state: {seq: number, pend: Array<frame>, unsub: (()=>void)|null}; subscribe -> if first subscriber for wid: workspace.watch(".", e => enqueue {wid, type:"fs", seq: ++st.seq, payload:{path:e.filename ?? "", kind:e.kind}}) with bounded queue MAX 500 (drop-oldest, never block) and flush-through send; ALSO immediately send {wid, type:"resync", seq: st.seq} on subscribe; unsubscribe -> call unsub, delete state when last socket for wid closes; ping -> pong;
+  - multiple sockets may share one wid; refcount.
+(c) INTEGRATION NOTES (numbered, <=10): exact edits to server.ts (create JournalStore at data/journal, call registerJournalRoutes after requestGate) and index.ts (replace the current /api/ws/fs-events upgrade block with attachEventsHub).
+
+OUTPUT RULES: findings/assumptions first (max 6 lines, VERIFY marks); then (a) and (b) as complete code blocks; then (c). If near output limits, shrink (c) and keep (a)/(b) COMPLETE. Final line exactly: END OF COMMIT2 CORE

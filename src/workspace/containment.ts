@@ -18,9 +18,10 @@ export function createContainment(rootAbs: string): ContainmentPolicy {
   return { root: path.resolve(rootAbs), mode: "restricted" };
 }
 
-/** Validate + normalize a workspace-relative path without touching the fs.
- *  Returns the slash-normalized rel path ("" = the workspace root itself). */
-export function validateRel(policy: ContainmentPolicy, relPath: string): string {
+/** Pure path validation/normalization (no fs, no policy): rejects null bytes,
+ *  absolute/drive paths and traversal; returns the slash-normalized rel path
+ *  ("" = the workspace root itself). Shared by containment and journal routes. */
+export function normalizeRel(relPath: string): string {
   if (typeof relPath !== "string" || relPath.length === 0) {
     throw AppError.badRequest("path required");
   }
@@ -35,6 +36,12 @@ export function validateRel(policy: ContainmentPolicy, relPath: string): string 
     throw AppError.forbidden("path escapes the workspace root");
   }
   if (norm === ".") return ""; // the workspace root itself
+  return norm;
+}
+
+/** Validate + normalize a workspace-relative path without touching the fs. */
+export function validateRel(policy: ContainmentPolicy, relPath: string): string {
+  const norm = normalizeRel(relPath);
   void policy;
   return norm;
 }

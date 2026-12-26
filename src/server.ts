@@ -12,6 +12,8 @@ import { log } from "./shared/log";
 import { LOCAL_WID } from "./shared/protocol";
 import { requestGate } from "./middleware/requestGate";
 import { LocalWorkspace } from "./workspace/local";
+import { JournalStore } from "./journal/journal";
+import { registerJournalRoutes } from "./journal/routes";
 import { assets } from "./ui-assets";
 
 const MIME: Record<string, string> = {
@@ -62,6 +64,10 @@ export function createApp(cfg: EditorConfig): AppParts {
   app.get("/api/health", (c) => c.json({ ok: true, name: "ws_editor", version: "0.0.0" }));
 
   app.use("/api/*", requestGate({ token: cfg.token, originExtra: cfg.originExtra }));
+
+  // buffer journal (plan.md §9 Q2) — default under data/journal
+  const journalDir = process.env.WSEDIT_JOURNAL_DIR ?? path.resolve(process.cwd(), "data", "journal");
+  registerJournalRoutes(app, new JournalStore(journalDir));
 
   // --- workspace CRUD (plan.md §3) ---
   app.get("/api/ws/files", async (c) => {
