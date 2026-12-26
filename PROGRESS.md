@@ -44,12 +44,18 @@ Run: `npm run dev` (token printed) · `npm test` · `npm run measure` · `npm ru
 - Editor server: `src/shared/log.ts` — console + daily file `data/logs/server-YYYYMMDD.log`; `WSEDIT_DEBUG=1` enables DEBUG level; wired into server onError, boot, watcher errors.
 - Neon review tooling: full JSONL meta log + raw responses under `tools/logs/` (per attempt: http status, bytes, duration, verdict).
 
+## Git / PR flow
+
+- Repo: `ws/ws_editor/.git` (pre-existing, was `master` → renamed `main`). No remote yet — PR flow applies when pushed to GitHub (geniuskpj).
+- `main` @ `6f02bad` = **M0 complete** (tag `m0-green`), 48 files, one commit.
+- Active branch: **`m1-journal-sessions`** — M1 work commits here (commit plan in planm1.md §6); PR target `main` per milestone.
+- Future branches: `m2-terminal-dock`, `m3-previews`, `m4-ssh-sftp`, `m4b-agent-transport`, `m5-remote-terminal`, `m6-packaging-ci`, `m7-polish`.
+
 ## Next steps
 
-1. Apply neon core-review findings (requestGate timingSafeEqual? containment TOCTOU notes) → re-run tests.
-2. M1 implementation order: buffer journal (server API + streaming hash) → tabs/session state (§12) → file tree → fs-events multiplexed WS `{wid,seq}` upgrade.
-3. Spike when ssh2 + sshd target available; Bun compile when bun installed.
-4. Keep PROGRESS.md updated after every session.
+1. **M1** per `planm1.md` (branch `m1-journal-sessions`): commits in order — journal store → multiplexed ws → store/sessions shell → buffer manager (single EditorView) → tree + conflict/recovery UX → polish. Each commit green (tsc+tests).
+2. Spike when ssh2 + sshd target available; Bun compile when bun installed.
+3. Keep PROGRESS.md updated after every session (it is the agent's memory).
 
 ## Work log
 
@@ -57,3 +63,4 @@ Run: `npm run dev` (token printed) · `npm test` · `npm run measure` · `npm ru
 - 2026-12-26: hanchat.ts header ladder comment fixed + mirrored to ext-loader.
 - 2026-12-27: M0 code written and green; measure budgets recorded; PROGRESS.md + tools/neon_review.mjs + src/shared/log.ts created.
 - 2026-12-27: neon core review (3 groups via custom script, 0 retries needed) → 8 findings applied (2 BLOCKERs: Host-header allowlist, dangling-symlink escape; write TOCTOU + temp hygiene; fd-anchored reads; measure-walk hardening). Re-verified: tsc/build/13 tests/measure all green. Next: M1 (buffer journal → tabs/sessions → tree → multiplexed fs-events WS).
+- 2026-12-27: git initialized (pre-existing repo, master→main), M0 committed `6f02bad` + tag `m0-green` (48 files); branch `m1-journal-sessions` created; **planm1.md** written (PR-scoped M1 plan: journal, sessions/tabs single-view, tree, multiplexed ws, DoD, test plan, commit strategy).

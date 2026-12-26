@@ -1,0 +1,132 @@
+# M1 plan — local workspace: buffer journal, sessions, tabs, tree
+
+**Branch:** `m1-journal-sessions` (PR target: `main`) · **Status:** planned · 2026-12-27
+**Upstream:** plan.md §9 (journal/sync), §12 (UI shell), §6 (M1 row). This file is the PR-scoped
+execution plan; plan.md stays the architecture record.
+
+---
+
+## 1. Goal
+
+One PR that turns the M0 scaffold into a usable editor: open/edit/save with conflict handling,
+a tmux-style session shell (1 real session, N-ready), per-session file tabs driven by ONE
+EditorView, a lazy file tree refreshed by multiplexed fs-events, and the disk-backed buffer
+journal for crash recovery — everything local-fs only.
+
+**PR title:** `M1: buffer journal + sessions/tabs (single EditorView) + file tree + multiplexed fs-events`
+
+## 2. Non-goals (deferred, from plan.md §12)
+
+Split panes · previews (M3) · terminal (M2) · remote transports (M4/M4b) · search (M7) ·
+multi-root local sessions (server has one `WSEDIT_WORKSPACE`; session registry is N-ready) ·
+3-way merge view (M1 = reload/overwrite conflict UX) · worker pool (async streaming only) ·
+embedded DB (plain files per §12).
+
+## 3. Data model
+
+```ts
+// src/ui/sessions.ts — registry (localStorage "wsed.sessions.v1")
+interface Session { wid: string; label: string; transport: "local" | "ssh" | "agent"; root: string; }
+// M1: one local session { wid: "local", label: <workspace basename>, transport: "local", root: <server-reported> }
+
+// src/ui/buffers.ts — buffer identity = (wid, normalizedPath); hot set = byte budget
+interface BufferMeta {
+  wid: string; path: string;
+  mtimeBase: number | null;     // from last open/save (conflict base)
+  sizeBase: number | null;
+  dirty: boolean;
+  rev: number;                  // increments on every local edit batch (stale-load guard)
+  cursor?: number; scroll?: number; selection?: unknown;
+}
+// hot LRU: effectiveBytes = rawBytes * 8 (Lezer+history inflation, plan §9 Q3)
+// budget: 64MiB effective (M1 default; localStorage override; 128MiB desktop target VERIFY)
+
+// server journal entry — data/journal/<windowId>/<sha256(wid|"\u0000"|path)>.json
+interface JournalEntry {
+  key: { wid: string; windowId: string; path: string };
+  path: string;
+  base: { mtimeMs: number; size: number; sha256: string | null };
+  text: string;
+  cursor: number; scroll: number;
+  rev: number;                  // server-assigned monotonic; late older-rev writes are ignored
+  saved: false;
+  updatedAt: string;
+}
+```
+
+## 4. Server additions (this PR)
+
+| Item | Detail |
+|---|---|
+| `src/journal/journal.ts` | store: `put(entry)` (temp "wx" + fsync best-effort + rename; rev monotonic per key, older-rev POST → no-op 200), `list(windowId)`, `remove(key, rev)`, `sweep()` (orphan `.tmp-*` cleanup at boot; LRU total cap 200MB → prune oldest `updatedAt`) |
+| REST | `PUT /api/journal/entry` — **raw text body** + headers `x-wsed-key` (JSON), `x-wsed-rev` (no JSON parse of 30MB, plan §12 Q3); `GET /api/journal/entries?wid=&windowId=`; `DELETE /api/journal/entry?wid=&windowId=&path=&rev=` |
+| streaming hash | base `sha256` computed via async stream (`crypto.createHash` on read stream) when (mtime,size) drifted from the entry base — async-native thread pool, no worker (plan §12 Q4) |
+| WS rename | `/api/ws/fs-events` → **`/api/ws/events`**, multiplexed frames per §12: `{wid, type:"fs", seq, payload}`; server keeps per-wid seq counter; `subscribe`/`unsubscribe` per wid; seq gap on client → `{type:"resync", wid}` → client re-lists; queue bounded (drop oldest, never block) |
+| routes | journal routes BEHIND requestGate like the rest; journal dir default `data/journal` (`WSEDIT_JOURNAL_DIR`) |
+
+## 5. Client additions (this PR)
+
+| Module | Responsibility |
+|---|---|
+| `src/ui/store.ts` | ~60-line observable store (no dep): `sessions`, `activeWid`, `tabs[]`, `activePath`, `journalState`; `subscribe(fn)` |
+| `src/ui/buffers.ts` | ONE global `EditorView` (moves out of App.tsx); `open(wid,path)` / `close` / `activate` via `view.setState()`; hot-LRU eviction (clean → drop; dirty → `journal.put` ACK → drop; active buffer never evicted — warn/block, plan §9 Q2); stale-load guard `(wid,path,rev)` |
+| `src/ui/journal.ts` | client journal API: debounced put **scaled by size** (1s ≤256KB → 2s ≤1MB → 5s ≤5MB → 10s else, idle-only), `flushOnUnload` (fetch keepalive ≤64KB, else skip), `remove` on save success, recovery list fetch |
+| `src/ui/tabs.tsx` | tab strip: open/close/switch, dirty dot, middle-click close, virtualize >50 (render window) |
+| `src/ui/tree.tsx` | lazy per-dir tree via `GET /api/ws/files`; refresh button; invalidated by ws events (coalesced, per-dir); click → `buffers.open`; context: rename (PATCH), delete (DELETE, empty-dir rule surfaced) |
+| `src/ui/sessions.tsx` | left switcher: session list + active highlight; "add session" visible but disabled with tooltip (M4/M4b) — proves the N-session shape |
+| `src/ui/App.tsx` | re-layout: sidebar (sessions+tree) / main (tabs + editor + status bar); conflict UX on 409: **Reload / Overwrite (drop base) / Cancel** in status bar; recovery panel on boot (Restore/Discard per entry; drift = journal base vs current stat (mtime,size,sha256) → "file changed on disk" badge) |
+| `src/ui/recovery.tsx` | recovery list component (journal entries + drift badges) |
+
+Perf marks (plan §12): `performance.mark/measure` around user-action → first usable frame
+(open/switch/save); logged via `log.debug` + shown in status bar when `WSEDIT_DEBUG=1`.
+
+## 6. Commit strategy (each commit green: tsc + tests)
+
+1. `journal: server store + REST + streaming hash` (+ `test/journal.test.ts`: put/list/remove, rev monotonicity — late older-rev ignored, temp cleanup on failure, sweep)
+2. `ws: multiplexed /api/ws/events with per-wid seq` (+ `test/events.test.ts`: subscribe → touch → framed change with seq; gap → resync; protocol.ts update)
+3. `ui: store + sessions shell (1 session, N-ready)`
+4. `ui: buffer manager — single EditorView, tabs, hot-LRU byte budget` (+ pure-logic unit tests: eviction choice, debounce scale, stale guard)
+5. `ui: file tree + conflict/recovery UX wiring`
+6. `m1 polish: perf marks, docs, DoD sweep`
+
+PR description = §1 + DoD checklist below + before/after warm-open measurements.
+
+## 7. Definition of Done (M1)
+
+- [ ] Tree: lazy load, click-open, rename/delete actions; 403 containment surfaced as toast/status (no stack leak)
+- [ ] Tabs: switch preserves cursor/scroll/selection per buffer; dirty markers; close prompts on dirty
+- [ ] ONE EditorView total; no per-tab mounts; stale `(wid,path,rev)` loads discarded (unit-tested)
+- [ ] Sessions: switcher renders ≥1 session; add-session disabled (M4+); layout survives reload (localStorage v1 key)
+- [ ] Save: 200 → mtimeBase updated + journal entry removed; 409 → Reload/Overwrite/Cancel; Overwrite sends no base
+- [ ] Journal: crash-recovery panel on boot; Restore → dirty buffer; Discard → delete; rev monotonicity unit-tested; late older-rev POST ignored (unit-tested)
+- [ ] Debounce scaled by size (unit-tested decision fn); unload best-effort flush; no 30MB/1–2s POSTs (cap assert in test)
+- [ ] Hot-LRU: clean-drop / dirty-journal-then-drop / active-never-evicted (unit-tested with fake sizes)
+- [ ] fs-events: multiplexed frames with per-wid seq; gap → resync → tree reload (ws-client test)
+- [ ] `npm run typecheck` + `npm test` (≥20 tests) + `npm run measure` budgets PASS
+- [ ] Manual: kill browser mid-edit → restart → recovery restores text (documented in PROGRESS.md)
+- [ ] Squash-merge ready: PR body = goal + DoD + measurements
+
+## 8. Tests plan
+
+| File | Covers |
+|---|---|
+| `test/journal.test.ts` | store put/list/remove; rev monotonicity; older-rev no-op; atomic temp cleanup; sweep orphans; 200MB LRU prune (fake clock) |
+| `test/events.test.ts` | WS subscribe → fs change frame (seq+1); second wid independent seq; unsubscribe stops frames; bounded queue drop |
+| `test/buffer-logic.test.ts` | pure fns: `debounceFor(bytes)`, `evictCandidate(hotSet, budgetBytes, activeKey)`, `isStaleLoad(meta, wid, path, rev)` |
+| `test/scaffold.test.ts` | extend: journal routes 401 without token; `PUT /api/journal/entry` raw-body round-trip |
+
+## 9. Risks (M1-specific)
+
+| Risk | Mitigation |
+|---|---|
+| Journal fsync on every debounce janks loop | fsync best-effort + size-scaled debounce; measure event-loop delay in perf marks |
+| `setState()` flicker on tab switch | reuse state object; only reconfigure compartment for language; measure switch time (target <16ms warm) |
+| localStorage quota (many tabs, many sessions) | store only ids/metadata; journal holds content; guard setItem try/catch (already) |
+| WS reconnect storm on server restart | backoff + resync-on-gap (existing client retry pattern from pi-web-ui dock, ≤6 tries) |
+| Eviction while typing | active buffer pinned; dirty evictions only after journal ACK (plan §9 Q2) |
+| Two windows, same file | M1: per-window journal namespace + recovery lists per window; cross-window coordination = BroadcastChannel, deferred to M7 (documented) |
+
+## 10. Explicitly carried to later milestones
+
+3-way merge view (M3+) · BroadcastChannel cross-window (M7) · rg search (M7) · terminal dock (M2,
+next PR branch `m2-terminal-dock`) · previews (M3, branch `m3-previews`) · SSH/agent (M4/M4b).
