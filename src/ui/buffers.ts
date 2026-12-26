@@ -115,6 +115,11 @@ export class BufferManager {
     return next;
   }
 
+  /** called from close() to prevent unbounded growth (reviewer-2 ds #6). */
+  #gensCleanup(key: string): void {
+    if (!this.#hot.has(key) && !this.#loads.has(key)) this.#gens.delete(key);
+  }
+
   async open(wid: string, path: string): Promise<LoadResult> {
     const key = this.#key(wid, path);
     this.#active = { wid, path };
@@ -232,7 +237,9 @@ export class BufferManager {
       } catch (err) {
         rec.journaled = false;
         (this.#opts.onJournalError ?? ((e: unknown) => console.error("[buffers] journal failed:", e)))(err);
-        // re-arm a retry so the buffer is not orphaned unjournaled (reviewer-2 #4)
+        // re-arm a retry, clearing any markDirty-scheduled timer first (reviewer-2 ds #2)
+        const cur = this.#timers.get(key);
+        if (cur !== undefined) clearTimeout(cur.timer);
         this.#timers.set(key, {
           timer: setTimeout(() => void this.#journalFlush(wid, path), 5_000),
           firstDirtyMs: Date.now(),
@@ -295,11 +302,15 @@ export class BufferManager {
     }
     if (this.#active !== null && this.#active.wid === wid && this.#active.path === path) {
       this.#active = null;
+      // closed buffer was active — reset the view to empty (reviewer-2 ds #4)
+      const closed = rec ?? { wid, path, text: "", mtimeBase: 0, sizeBase: 0, rev: 0, dirtyGen: 0, rawBytes: 0, lastUseMs: 0, cursor: 0, scroll: 0, dirty: false, journaled: false };
+      this.#applyToView({ wid: closed.wid, path: closed.path, text: "", cursor: 0, scroll: 0, mtimeBase: closed.mtimeBase, sizeBase: closed.sizeBase, rev: closed.rev, dirtyGen: closed.dirtyGen, rawBytes: 0, lastUseMs: closed.lastUseMs, dirty: false, journaled: false });
     }
+    this.#gensCleanup(key);
   }
 
   pendingJournalCount(): number {
-    return this.#timers.size;
+    return this.#timers.size + this.#journalOps.size; // both represent in-flight work (reviewer-2 ds #8)
   }
 
   async evictIfOverBudget(): Promise<string[]> {

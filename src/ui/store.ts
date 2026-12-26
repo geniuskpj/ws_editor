@@ -78,9 +78,14 @@ export function createStore(initial: UiState): {
     subscribe(fn: (s: UiState) => void): () => void {
       subscribers.add(fn);
       // late subscriber receives the current state on the next microtask
-      // (reviewer-2 #9)
+      // (reviewer-2 #9); try/catch prevents unhandled rejection (reviewer-2 ds #4)
       queueMicrotask(() => {
-        if (subscribers.has(fn)) fn(state);
+        if (!subscribers.has(fn)) return;
+        try {
+          fn(state);
+        } catch (err) {
+          console.error("[store] late-subscriber failed:", err);
+        }
       });
       return () => subscribers.delete(fn);
     },
@@ -108,8 +113,9 @@ export function openTab(s: UiState, wid: string, path: string, mtimeBase: number
     };
   }
   const keepBase = existing.dirty;
-  const nextMtime = keepBase ? existing.mtimeBase : (mtimeBase ?? existing.mtimeBase);
-  const nextSize = keepBase ? existing.sizeBase : (sizeBase ?? existing.sizeBase);
+  // all-or-nothing base update — independent ?? merge creates torn base (reviewer-2 ds #2)
+  const nextMtime = keepBase ? existing.mtimeBase : mtimeBase;
+  const nextSize = keepBase ? existing.sizeBase : sizeBase;
   const tabs = s.tabs.map((t) =>
     t === existing ? { ...t, lastUseMs: now, mtimeBase: nextMtime, sizeBase: nextSize } : t,
   );
@@ -123,7 +129,8 @@ export function closeTab(s: UiState, wid: string, path: string): UiState {
   if (!activeGone) return { ...s, tabs };
   // fall back to the most recently used remaining tab, not array order (reviewer-2 #11)
   const next = tabs.reduce<TabInfo | null>((best, t) => (best === null || t.lastUseMs > best.lastUseMs ? t : best), null);
-  return { ...s, tabs, activeWid: next?.wid ?? s.activeWid, activePath: next?.path ?? null };
+  // empty tabs → reset to empty wid (reviewer-2 ds #1: closed wid must not linger)
+  return { ...s, tabs, activeWid: next?.wid ?? "", activePath: next?.path ?? null };
 }
 
 export function touch(s: UiState, wid: string, path: string): UiState {
