@@ -44,7 +44,9 @@ retry policies, refusal recipe). Rule reminders kept here:
 - Commit 4 `c20b623` DONE: tabs.tsx + recovery.tsx (deepseek-generated via code_direct, EXTRACTED from unfenced output — 4a's message overstated; corrected in 4b) + glm-5.3 component review applied (keyboard contract, auxclick guard, two-step Discard, drift-Restore warning, tablist a11y, Esc close). **hanchat_code file-path attachment VERIFIED working** (glm-5.3, 14.2KB, dedup).
 - Commit 5 `68598a1` DONE: reviewer-2 (deepseek-v4.1) fixes — buffers.ts + store.ts (12 findings) — 34/34. grok-4.7 BROKEN via direct API (empty ×5) → reviewer 2 = deepseek (development.md, gitignored).
 - Commit 6 `791fc39` DONE: App.tsx shell wiring — assembled from two neon drafts (c5-wire-second logic + c5-render JSX) via ws/hanchat_ui_test/assemble_app.mjs (22 integration fixes as data), FileTree/journalClient/tree.tsx drafts landed, conflict bars + recovery panel + perf marks wired. tsc ✓ 34/34 ✓ build ✓ budgets PASS (ui 340KB raw / 99KB brotli / server 864KB).
-- Remaining M1: commit 6b = manual dev-server smoke (open/edit/save/journal round-trip + recovery after kill), then PR `m1-journal-sessions` → main. Review debt: journal.ts independent pass, small shared files.
+- Reviewer-2 ds passes: buffers.ts (12+10 findings applied), store.ts (7 findings applied), tabs/recovery (glm-5.3 pass). journal.ts review debt remains.
+- Coding-backend constraint (FINAL, 15+ tests): project mode ALWAYS runs the file-block parser → prose reviews get dropped. Reviews must use ask.php inline. Code production (auto + FILE blocks) works. See ws/hanchat_ui_test/STATUS.md for the full model matrix + pipeline analysis.
+- Remaining M1: dev-server smoke (open/edit/save/journal round-trip + kill-recovery), then PR `m1-journal-sessions` → main. Review debt: journal.ts independent pass, small shared files.
 - hanchat.ts edits pending NEXT pi restart: workspace-root path resolution, 45s idle guard + 180s timeout, model_info capture, CODE_DEFAULT_MODEL glm-5.3 + fallback chain (deepseek-v4.1-flash → gpt-6.2-sol → gpt-6.3-astra).
 
 (coding-backend recipe + model matrix moved to ws/hanchat_ui_test/STATUS.md)
