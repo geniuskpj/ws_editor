@@ -46,8 +46,9 @@ retry policies, refusal recipe). Rule reminders kept here:
 - Commit 6 `791fc39` DONE: App.tsx shell wiring — assembled from two neon drafts (c5-wire-second logic + c5-render JSX) via ws/hanchat_ui_test/assemble_app.mjs (22 integration fixes as data), FileTree/journalClient/tree.tsx drafts landed, conflict bars + recovery panel + perf marks wired. tsc ✓ 34/34 ✓ build ✓ budgets PASS (ui 340KB raw / 99KB brotli / server 864KB).
 - Reviewer-2 ds passes: buffers.ts (12+10 findings applied), store.ts (7 findings applied), tabs/recovery (glm-5.3 pass). journal.ts review debt remains.
 - Coding-backend constraint (FINAL, 15+ tests): project mode ALWAYS runs the file-block parser → prose reviews get dropped. Reviews must use ask.php inline. Code production (auto + FILE blocks) works. See ws/hanchat_ui_test/STATUS.md for the full model matrix + pipeline analysis.
-- M1 full-file review round COMPLETE (commits 6a-6c,7,8,9): journal.ts 4 rounds (ds/glm/neon/astra, 26 findings), journalClient+tree+watch+config+server+events (ds, 34 findings), App.tsx (ds P1 + helium P2, 14 findings), helium VERIFY round (6 findings: journalClient V1-V4+V6, events V5). ALL applied, 34/34 green, budgets PASS. Deferred items in development.md ledger.
-- Remaining M1: dev-server smoke (open/edit/save/journal round-trip + kill-recovery), then PR `m1-journal-sessions` → main.
+- M1 review program COMPLETE through commit `M1(11)`: journal.ts 4 rounds (ds/glm/neon/astra — 26 findings), journalClient/tree/watch/config/server/events (ds — 34), App.tsx (ds P1 + helium P2 — 14), helium verify (6), neon 3-turn session rerun (5, MEMORY-OK, caught 5xx-misclassification + restore-clobber). ALL applied; 34/34 green, budgets PASS; deferred items in development.md ledger. Harness consolidated: hanchat-neon-history-harness.mjs --file/--split-marker (generic 3-turn mode).
+- planm1.md §7 DoD checked off (2026-12-27): TWO gaps remain before PR — (1) tree rename/delete UI actions missing (server PATCH/DELETE routes exist; tree.tsx wires open/refresh only), (2) manual kill-browser recovery smoke NOT run. One intentional divergence annotated: Overwrite re-stats disk mtime and sends it as base (supersedes plan's "Overwrite sends no base").
+- Remaining M1: tree rename/delete wiring → dev-server smoke (open/edit/save/journal round-trip + kill-recovery, documented here) → PR `m1-journal-sessions` → main (body = planm1 §1 + §7 + measurements).
 - hanchat.ts edits pending NEXT pi restart: workspace-root path resolution, 45s idle guard + 180s timeout, model_info capture, CODE_DEFAULT_MODEL glm-5.3 + fallback chain (deepseek-v4.1-flash → gpt-6.2-sol → gpt-6.3-astra).
 
 (coding-backend recipe + model matrix moved to ws/hanchat_ui_test/STATUS.md)
@@ -66,9 +67,10 @@ retry policies, refusal recipe). Rule reminders kept here:
 
 ## Next steps
 
-1. **M1** per `planm1.md` (branch `m1-journal-sessions`): commits in order — journal store → multiplexed ws → store/sessions shell → buffer manager (single EditorView) → tree + conflict/recovery UX → polish. Each commit green (tsc+tests).
-2. Spike when ssh2 + sshd target available; Bun compile when bun installed.
-3. Keep PROGRESS.md updated after every session (it is the agent's memory).
+1. **Finish M1** (branch `m1-journal-sessions`): tree rename/delete wiring (planm1 §7 gap) → dev-server smoke incl. kill-recovery (document here) → PR → squash-merge to `main`.
+2. **M2** per plan: terminal dock (branch `m2-terminal-dock`) — wire pi-web-ui terminal tiers (script.exe PTY → ConPTY → pipes) into `src/terminal/local.ts` stub.
+3. Spike when ssh2 + sshd target available; Bun compile when bun installed.
+4. Keep PROGRESS.md updated after every session (it is the agent's memory); update planm1 §7 checkboxes as items close.
 
 ## Work log
 
@@ -79,3 +81,4 @@ retry policies, refusal recipe). Rule reminders kept here:
 - 2026-12-27: git initialized (pre-existing repo, master→main), M0 committed `6f02bad` + tag `m0-green` (48 files); branch `m1-journal-sessions` created; **planm1.md** written (PR-scoped M1 plan: journal, sessions/tabs single-view, tree, multiplexed ws, DoD, test plan, commit strategy).
 - 2026-12-27 (late): coding-backend headless flow UNLOCKED (context-index → context-plan → generate; identity from usageToken claims; captured payloads in ws/hanchat_ui_test/logs/payload-ds.jsonl + window.__cap via CDP hook; user-provided UI sources in tools/*.js incl. project-context.js). hanchat_code route still flaky (context-plan expiry + FILE-block validation) — neon inline (ask.php) remains the reliable core-code route. M1 commits 1-3 landed (34/34 tests).
 - 2026-12-27 (late): code_direct VALIDATED end-to-end (deepseek full commit-4 delivery, codinglog #215) + model matrix tested (neon/astra hang, opus 401) + retry policy (503 ×5 @10s) + wall-clock deadline + raw NDJSON capture. Commit 4a landed (deepseek-generated tabs/recovery + store R5 hardening).
+- 2026-12-27 (late): M1 full review program (commits 5f-11): journal.ts 4 rounds, ds batch reviews on 6 files, App.tsx ds+helium, helium verify, neon 3-turn session rerun (logs/neon-session-rerun.md, MEMORY-OK). planm1 §7 checked: 2 gaps (tree rename/delete UI, kill-recovery smoke) + 1 divergence (Overwrite re-statted base). Harness generalized (--file/--split-marker) after duplicate-tool mistake; harness backup in .pi/extensions/backup/. LESSON: never write --out over an existing file; read-before-write.
