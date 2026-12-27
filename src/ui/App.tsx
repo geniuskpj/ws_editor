@@ -233,6 +233,7 @@ export function App() {
   const [recoveryEntries, setRecoveryEntries] = useState<RecoveryEntry[]>([]);
   const [recoveryBusy, setRecoveryBusy] = useState<string | null>(null); // neon t2-1
   const [recoveryCollapsed, setRecoveryCollapsed] = useState(false); // (astra ux P1)
+  const [stopArmed, setStopArmed] = useState(false); // (user request) two-step server stop
   const [treeRefresh, setTreeRefresh] = useState(0);  const [showHidden, setShowHidden] = useState(false);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -870,6 +871,29 @@ return (
           onClick={() => setSessionOpen(true)}
         >
           {status.includes("401") || status.includes("unauthorized") ? "⚠ session" : "session"}
+        </button>
+        {/* (user request) remote stop — two-step inline confirm, then POST the
+            gated /api/server/shutdown; the dev runner exits with the server */}
+        <button
+          type="button"
+          class={stopArmed ? "session-btn warn" : "session-btn"}
+          title={stopArmed ? "click again to STOP the server" : "stop the editor server"}
+          onClick={async () => {
+            if (!stopArmed) {
+              setStopArmed(true);
+              return;
+            }
+            setStopArmed(false);
+            try {
+              const res = await authFetch("/api/server/shutdown", { method: "POST" });
+              setStatus(res.ok ? "server stopped — exit npm run dev window" : `stop failed: HTTP ${res.status}`);
+            } catch {
+              setStatus("server already stopped");
+            }
+          }}
+          onBlur={() => setStopArmed(false)}
+        >
+          {stopArmed ? "confirm stop?" : "⏻ stop"}
         </button>
       </div>
       <div class="document-zone">

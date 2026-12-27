@@ -164,6 +164,7 @@ export function attachEventsHub(
         }
       }
     }, 30_000);
+    heartbeat.unref?.(); // must never hold the process open (test runners hang)
     wss.on("close", () => clearInterval(heartbeat));
 
     wss.handleUpgrade(req, socket, head, (client) => {

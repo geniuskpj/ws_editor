@@ -102,6 +102,23 @@ test("scaffold smoke SC-01..08", async (t) => {
   assert.equal(jdel2.status, 200);
   assert.equal((await jdel2.json() as { removed: boolean }).removed, true);
 
+  // (user request) remote shutdown: gated POST fires the injected hook
+  {
+    let stopped = false;
+    const stoppedApp = createApp(cfg, { onShutdown: () => { stopped = true; } }).app;
+    const sserver = serve({ fetch: stoppedApp.fetch, port: 0, hostname: "127.0.0.1" });
+    await new Promise<void>((r) => sserver.once("listening", r));
+    const sbase = `http://127.0.0.1:${(sserver.address() as AddressInfo).port}`;
+    const noAuth = await fetch(`${sbase}/api/server/shutdown`, { method: "POST" });
+    assert.equal(noAuth.status, 401); // gate protects the destructive route
+    const yes = await fetch(`${sbase}/api/server/shutdown`, { ...auth, method: "POST" });
+    assert.equal(yes.status, 200);
+    assert.deepEqual((await yes.json()) as { stopping: boolean }, { stopping: true });
+    await new Promise((r) => setTimeout(r, 250)); // the hook fires deferred (response-first)
+    assert.equal(stopped, true);
+    sserver.close();
+  }
+
   // SC-08 embedded UI in packaged mode
   assets["/index.html"] = Buffer.from("<html>wsedit-embedded</html>").toString("base64");
   t.after(() => {

@@ -22,6 +22,10 @@ const result = await build({
 });
 
 await mkdir("dist/public", { recursive: true });
+// (smoke feedback — THE "very bad UI" root cause) the stylesheet was never
+// copied: dist/public/styles.css held an M0-era `body{}` placeholder, so the
+// whole app rendered unstyled (white/black, vertically stacked)
+await copyFile("src/ui/styles.css", "dist/public/styles.css");
 // (smoke feedback) build stamp so the RUNNING UI is identifiable on sight —
 // the session dialog shows it; a stale server/browser is instantly visible
 const buildStamp = new Date().toISOString().replace("T", " ").slice(0, 19);

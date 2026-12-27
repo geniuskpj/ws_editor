@@ -56,7 +56,7 @@ async function jsonBody(c: { req: { json: () => Promise<unknown> } }): Promise<R
   return body as Record<string, unknown>;
 }
 
-export function createApp(cfg: EditorConfig): AppParts {
+export function createApp(cfg: EditorConfig, hooks: { onShutdown?: () => void } = {}): AppParts {
   const workspace = new LocalWorkspace(cfg.workspaceRoot);
   const app = new Hono();
 
@@ -99,6 +99,16 @@ export function createApp(cfg: EditorConfig): AppParts {
   // buffer journal (plan.md §9 Q2) — default under data/journal
   const journalDir = process.env.WSEDIT_JOURNAL_DIR ?? path.resolve(process.cwd(), "data", "journal");
   registerJournalRoutes(app, new JournalStore(journalDir));
+
+  // (user request) remote stop — the process otherwise has to be hunted down
+  // by port/PID. Token-gated (sits after the /api/* gate); the UI double-
+  // confirms. Injectable onShutdown keeps the route testable in-process.
+  const shutdown = hooks.onShutdown ?? (() => process.exit(0));
+  app.post("/api/server/shutdown", (c) => {
+    log.info("[server] shutdown requested via /api/server/shutdown");
+    setTimeout(shutdown, 150); // flush the response, then stop
+    return c.json({ stopping: true });
+  });
 
   // --- workspace CRUD (plan.md §3) ---
   app.get("/api/ws/files", async (c) => {
