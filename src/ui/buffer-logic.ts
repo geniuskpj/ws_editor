@@ -3,7 +3,7 @@
 
 /** Size-scaled journal debounce (plan §9 Q2: never 30MB posts every 1-2s). */
 export function debounceFor(bytes: number): number {
-  if (bytes <= 262_144) return 1_000;
+  if (!Number.isFinite(bytes) || bytes <= 262_144) return 1_000; // (neon-small) NaN fell through to 10s
   if (bytes <= 1_048_576) return 2_000;
   if (bytes <= 5_242_880) return 5_000;
   return 10_000;
@@ -16,7 +16,10 @@ export const DEBOUNCE_MAX_WAIT_MS = 15_000;
 
 /** Lezer trees + undo history inflate resident memory ~5-10x over raw text. */
 export function effectiveBytes(rawBytes: number): number {
-  return rawBytes <= 0 ? 0 : rawBytes * 8;
+  // (neon-small) NaN would poison every `<=` comparison below and evict the
+  // whole hot set — treat non-finite as 0
+  if (!Number.isFinite(rawBytes) || rawBytes <= 0) return 0;
+  return rawBytes * 8;
 }
 
 export interface HotBuffer {
@@ -29,7 +32,11 @@ export interface HotBuffer {
 }
 
 function compareLru(a: HotBuffer, b: HotBuffer): number {
-  if (a.lastUseMs !== b.lastUseMs) return a.lastUseMs - b.lastUseMs;
+  // (neon-small) NaN lastUseMs breaks sort transitivity — push non-finite first
+  const aFin = Number.isFinite(a.lastUseMs);
+  const bFin = Number.isFinite(b.lastUseMs);
+  if (aFin && bFin && a.lastUseMs !== b.lastUseMs) return a.lastUseMs - b.lastUseMs;
+  if (aFin !== bFin) return aFin ? 1 : -1;
   return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
 }
 

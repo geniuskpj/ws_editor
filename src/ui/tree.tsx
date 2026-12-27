@@ -87,20 +87,32 @@ export function FileTree({
 
   const toggleDir = useCallback(
     (dirPath: string): void => {
+      // (neon-small #4) loadDir must NOT run inside the state updater — Preact
+      // may invoke updaters twice (StrictMode), double-fetching and double-
+      // bumping seqByDir. Decide from current state, fetch after.
+      const willOpen = !expandedRef.current.has(dirPath);
       setExpanded((prev) => {
         const next = new Set(prev);
-        if (next.has(dirPath)) {
-          next.delete(dirPath);
-        } else {
-          next.add(dirPath);
-          if (childrenByDir[dirPath] === undefined) {
-            void loadDir(dirPath);
-          }
-        }        return next;
+        if (willOpen) next.add(dirPath);
+        else next.delete(dirPath);
+        return next;
       });
+      if (willOpen && childrenByDir[dirPath] === undefined) {
+        void loadDir(dirPath);
+      }
     },
     [childrenByDir, loadDir],
   );  const renderDir = (dirPath: string, depth: number): JSX.Element[] => {
+    // (neon-small #1) load errors were updated into state but never rendered —
+    // failures showed a silently empty/stale tree
+    const error = errorByDir[dirPath];
+    if (error !== undefined) {
+      return [
+        <div key={`${dirPath}:error`} role="alert" style={{ paddingLeft: `${depth * 14}px`, color: "#e06c75" }}>
+          {`load failed: ${error}`}
+        </div>,
+      ];
+    }
     const entries = childrenByDir[dirPath];
     if (!entries) return [];
 
@@ -132,4 +144,6 @@ export function FileTree({
 
   // DEBUG-LATER: add loading indicator, keyboard navigation, and active-file highlight
   return <div role="tree">{renderDir(".", 0)}</div>;
+  // (neon-small #3, deferred) seqByDir/childrenByDir grow per visited dir —
+  // bounded by an editor session's directory count; prune when dirs are removed
 }

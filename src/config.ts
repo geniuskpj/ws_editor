@@ -23,10 +23,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EditorConfig {
     throw new AppError(500, "config", `invalid WSEDIT_PORT "${portRaw}"`);
   }
   const port = Number(portRaw);
-  if (port < 1 || port > 65535) {
+  // (neon-small) port 0 = ephemeral — legal, keep it (the OS assigns at bind)
+  if (port < 0 || port > 65535) {
     throw new AppError(500, "config", `WSEDIT_PORT out of range: ${port}`);
   }
-  const host = env.WSEDIT_HOST ?? "127.0.0.1";
+  const host = (env.WSEDIT_HOST ?? "127.0.0.1").trim() || "127.0.0.1"; // (neon-small) empty/whitespace must not break isLoopbackHost
   // (ds A2 #6) an empty workspace string must not silently fall back to cwd
   const wsRaw = (env.WSEDIT_WORKSPACE ?? "").trim();
   if (wsRaw === "" && env.WSEDIT_WORKSPACE !== undefined) {
@@ -41,11 +42,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EditorConfig {
   for (const s of (env.WSEDIT_ORIGIN ?? "").split(",")) {
     const item = s.trim();
     if (item === "") continue;
+    // (neon-small #4) bare `host:port` parses as scheme "localhost:" with
+    // origin "null" — require an explicit scheme so the allowlist works
+    if (!item.includes("://")) {
+      throw new AppError(500, "config", `WSEDIT_ORIGIN entry "${item}" needs a scheme, e.g. https://${item}`);
+    }
     let origin: string;
     try {
       origin = new URL(item).origin;
     } catch {
       throw new AppError(500, "config", `invalid WSEDIT_ORIGIN entry "${item}"`);
+    }
+    if (origin === "null") {
+      throw new AppError(500, "config", `WSEDIT_ORIGIN entry "${item}" has an opaque origin — use scheme://host[:port]`);
     }
     if (!seen.has(origin)) {
       seen.add(origin);
