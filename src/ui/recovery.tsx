@@ -20,6 +20,9 @@ export interface RecoveryPanelProps {
   onRestore: (path: string) => void;
   onDiscard: (path: string) => void;
   onClose: () => void;
+  /** path with an in-flight restore/discard — disables ALL action buttons
+   *  (neon t2-1: duplicate clicks must not double-fire journal ops) */
+  busy?: string | null;
 }
 
 function formatTime(updatedAt: number): string {
@@ -96,6 +99,7 @@ export function RecoveryPanel(props: RecoveryPanelProps) {
               <button
                 type="button"
                 class="recovery-restore"
+                disabled={props.busy != null}
                 onClick={() => props.onRestore(entry.path)}
                 title={
                   entry.drift
@@ -108,6 +112,7 @@ export function RecoveryPanel(props: RecoveryPanelProps) {
               <button
                 type="button"
                 class={armed === entry.path ? "recovery-discard recovery-discard-armed" : "recovery-discard"}
+                disabled={props.busy != null}
                 onClick={() => {
                   // destructive: the journal copy may be the ONLY copy (neon R-3)
                   if (armed === entry.path) {

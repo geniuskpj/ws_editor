@@ -214,6 +214,7 @@ export function App() {
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [pendingClosePath, setPendingClosePath] = useState<string | null>(null);
   const [recoveryEntries, setRecoveryEntries] = useState<RecoveryEntry[]>([]);
+  const [recoveryBusy, setRecoveryBusy] = useState<string | null>(null); // neon t2-1
   const [treeRefresh, setTreeRefresh] = useState(0);  const [showHidden, setShowHidden] = useState(false);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -489,21 +490,22 @@ export function App() {
       const targetPath = typeof target === "string" ? target : target.path;
       const wid = latestStoreState.activeWid;
 
-      buffers.close(wid, targetPath);
+      buffers.close(wid, targetPath); // owns the view reset when the closed buffer was active
       store.update((s: StoreState) => closeTab(s, wid, targetPath));
       setPendingClosePath((prev) => (prev === targetPath ? null : prev));
       setConflict((prev) => (prev !== null && prev.path === targetPath ? null : prev));
 
-      const nextActive = latestStoreState.activePath;
+      const nextActive = latestStoreState.activePath; // store subscriber runs synchronously
       if (nextActive !== null && nextActive !== "") {
         void selectTabByPath(nextActive);
       } else {
-        setEditorDoc("");
+        // last tab closed — the view is already empty via buffers.close(); do NOT
+        // double-reset (BufferManager owns the view, glm-5.3 contract checkpoint)
         setPath("");
         setStatus(`closed ${targetPath}`);
       }
     },
-    [selectTabByPath, setEditorDoc],
+    [selectTabByPath],
   );
 
   // Step 8: dirty close confirmation in status bar.
@@ -632,6 +634,8 @@ export function App() {
       const entryPath = typeof item === "string" ? item : item.path;
       const record = journalMapRef.current.get(entryPath);
       if (record === undefined) return;
+      setRecoveryBusy(entryPath); // neon t2-1: block duplicate restore/discard clicks
+      try {
 
       const wid = latestStoreState.activeWid;
       const rawBytes = byteLength(record.text);
@@ -657,6 +661,9 @@ export function App() {
       setRecoveryEntries((prev) => prev.filter((e) => e.path !== entryPath));
       saveState({ lastPath: entryPath });
       setStatus(`restored ${entryPath} from journal (unsaved)`);
+      } finally {
+        setRecoveryBusy(null);
+      }
     },
     [applyLanguage, setEditorDoc],
   );
@@ -679,6 +686,8 @@ export function App() {
         } else {
           setStatus(`discard failed: ${errorMessage(err)}`);
         }
+      } finally {
+        setRecoveryBusy(null);
       }
     },
     [],
@@ -749,6 +758,7 @@ return (
         {recoveryEntries.length > 0 && (
           <RecoveryPanel
             entries={recoveryEntries}
+            busy={recoveryBusy}
             onRestore={(item) => void handleRecoveryRestore(item)}
             onDiscard={(item) => void handleRecoveryDiscard(item)}
             onClose={handleRecoveryClose}
