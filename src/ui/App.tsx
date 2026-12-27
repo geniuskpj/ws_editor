@@ -207,10 +207,13 @@ const buffers = new BufferManager({
     const cur = rec.cursor as { anchor?: unknown; head?: unknown } | null | undefined;
     const anchor = typeof cur?.anchor === "number" ? cur.anchor : undefined;
     const head = typeof cur?.head === "number" ? cur.head : anchor;
+    // (smoke fix 2) EditorState.update returns a TRANSACTION — setState needs
+    // the Transaction's .state (the new EditorState); returning the transaction
+    // re-threw "e.facet is not a function" on the rebuilt bundle
     return state.update({
       changes: { from: 0, to: state.doc.length, insert: rec.text },
       ...(anchor !== undefined ? { selection: { anchor, head: head ?? anchor } } : {}),
-    });
+    }).state;
   },
 });
 
