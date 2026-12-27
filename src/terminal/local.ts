@@ -34,25 +34,46 @@ export interface LocalTerminalOpts {
   taskkillImpl?: (pid: number) => void;
 }
 
-/** Byte ring with whole-chunk eviction (planm2 wire spec: 256 KiB/session). */
+/** Byte ring with whole-chunk eviction + global byte cursors (planm2 wire
+ *  spec: replay-from-cursor needs offsets that survive eviction). */
 export class ByteRing {
-  #chunks: Buffer[] = [];
-  #total = 0;
+  #chunks: Array<{ buf: Buffer; off: number }> = [];
+  #totalEver = 0;
+  #evicted = 0;
   constructor(private readonly cap: number = RING_CAP_BYTES) {}
   push(buf: Buffer): void {
-    this.#chunks.push(buf);
-    this.#total += buf.length;
-    while (this.#total > this.cap && this.#chunks.length > 1) {
-      const first = this.#chunks[0] as Buffer;
-      this.#total -= first.length;
+    this.#chunks.push({ buf, off: this.#totalEver });
+    this.#totalEver += buf.length;
+    while (this.#totalEver - this.#evicted > this.cap && this.#chunks.length > 1) {
+      const first = this.#chunks[0] as { buf: Buffer; off: number };
+      this.#evicted = first.off + first.buf.length;
       this.#chunks.shift();
     }
   }
   toString(): string {
-    return Buffer.concat(this.#chunks).toString("utf8");
+    return this.replayFrom(null).data;
   }
   get bytes(): number {
-    return this.#total;
+    return this.#totalEver - this.#evicted;
+  }
+  get totalEver(): number {
+    return this.#totalEver;
+  }
+  /** Bytes from the exclusive cursor `after` (null = all retained). A cursor
+   *  behind the eviction point sets `truncated` and replays what remains. */
+  replayFrom(after: number | null): { data: string; from: number; next: number; truncated: boolean } {
+    const floor = this.#evicted;
+    const requested = after ?? floor;
+    const from = Math.max(requested, floor);
+    const truncated = requested < floor;
+    const pieces: Buffer[] = [];
+    for (const c of this.#chunks) {
+      const end = c.off + c.buf.length;
+      if (end <= from) continue;
+      const sliceFrom = Math.max(from, c.off) - c.off;
+      pieces.push(c.buf.subarray(sliceFrom));
+    }
+    return { data: Buffer.concat(pieces).toString("utf8"), from, next: this.#totalEver, truncated };
   }
 }
 
@@ -69,7 +90,7 @@ function taskkillTree(pid: number): void {
   }
 }
 
-class LocalSession implements TerminalSession {
+export class LocalSession implements TerminalSession {
   readonly id: string;
   readonly info: TerminalInfo; // replaced wholesale on state change (reassigned, not mutated)
   #child: ChildProcessWithoutNullStreams;
@@ -133,6 +154,16 @@ class LocalSession implements TerminalSession {
 
   replay(): string {
     return this.#ring.toString();
+  }
+
+  /** (routes) byte-cursor replay for the WS attach frame. */
+  replayFrom(after: number | null): { data: string; from: number; next: number; truncated: boolean } {
+    return this.#ring.replayFrom(after);
+  }
+
+  /** (routes) global output cursor for ack/backpressure accounting. */
+  get totalEver(): number {
+    return this.#ring.totalEver;
   }
 
   async close(): Promise<void> {
@@ -212,6 +243,11 @@ export class LocalTerminal implements TerminalHub {
 
   sessions(): readonly TerminalInfo[] {
     return [...this.#sessions.values()].map((s) => s.info);
+  }
+
+  /** (routes) direct session lookup for the WS attach frame. */
+  session(id: string): LocalSession | null {
+    return this.#sessions.get(id) ?? null;
   }
 
   async open(opts: TerminalSessionOptions): Promise<TerminalSession> {
