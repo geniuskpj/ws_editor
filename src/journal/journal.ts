@@ -39,7 +39,6 @@ const ORPHAN_TMP_MAX_AGE_MS = 60 * 60 * 1000;
 const PRUNE_RECENT_PROTECT_MS = 10 * 60 * 1000; // never prune entries touched in the last 10 min (first pass)
 const SAFE_WINDOW_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const REV_JUMP_CAP = 4096; // glm G5: a runaway client rev must not lock the key forever
-const CLOCK_SKEW_MS = 5 * 60 * 1000; // glm S3: future timestamps beyond this are corrupt
 
 function errorCode(err: unknown): string | undefined {
   if (typeof err === "object" && err !== null && "code" in err) {
@@ -60,10 +59,10 @@ function isJournalEntry(value: unknown): value is JournalEntry {
   const base = value["base"];
   if (!isRecord(key) || !isRecord(base)) return false;
   // glm S3: finite-but-wild timestamps (year 3000 / negative) distort prune order
-  const now = Date.now();
   const updatedAt = value["updatedAt"];
-  if (typeof updatedAt === "number" && (updatedAt < 0 || updatedAt > now + CLOCK_SKEW_MS)) return false;
-  if (typeof base["mtimeMs"] === "number" && (base["mtimeMs"] < 0 || base["mtimeMs"] > now + CLOCK_SKEW_MS)) return false;
+  // (N1) upper bound removed: a backward clock step must not quarantine healthy entries (only negatives rejected)
+  if (typeof updatedAt === "number" && updatedAt < 0) return false;
+  if (typeof base["mtimeMs"] === "number" && base["mtimeMs"] < 0) return false;
   return (
     typeof key["wid"] === "string" &&
     typeof key["windowId"] === "string" &&
@@ -165,12 +164,15 @@ export class JournalStore {
    *  called under the file's key lock (glm G1/S2). Falls back to a timestamped
    *  name when the plain .corrupt target already exists (glm G9). */
   private async preserveCorrupt(filePath: string): Promise<void> {
-    const renamed = await fs
-      .rename(filePath, `${filePath}.corrupt`)
-      .then(() => true, () => false);
-    if (!renamed) {
-      await fs.rename(filePath, `${filePath}.corrupt-${Date.now().toString(36)}`).catch(() => {});
+    // (N3) fs.rename replaces an existing target, so probe .corrupt explicitly first
+    let target = `${filePath}.corrupt`;
+    try {
+      await fs.access(`${filePath}.corrupt`);
+      target = `${filePath}.corrupt-${Date.now().toString(36)}`;
+    } catch {
+      // plain .corrupt target is free
     }
+    await fs.rename(filePath, target).catch(() => {});
   }
 
   private async currentRev(key: JournalKey, filePath: string): Promise<number> {
@@ -215,7 +217,17 @@ export class JournalStore {
     }
 
     try {
-      await fs.rename(tmpPath, filePath);
+      // (N2) Windows AV/indexer can transiently lock the target — retry rename up to 5 attempts
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await fs.rename(tmpPath, filePath);
+          break;
+        } catch (err: unknown) {
+          const code = errorCode(err);
+          if (attempt >= 4 || (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY")) throw err;
+          await new Promise((resolve) => setTimeout(resolve, 15 * 2 ** attempt));
+        }
+      }
     } catch (err: unknown) {
       await this.unlinkIgnoreMissing(tmpPath).catch(() => undefined);
       throw err;
@@ -278,8 +290,10 @@ export class JournalStore {
         let current: string;
         try {
           current = await fs.readFile(filePath, "utf8");
-        } catch {
-          return; // vanished (evicted/renamed concurrently) — nothing to keep
+        } catch (err: unknown) {
+          // (A3) only ENOENT means vanished — permission/I/O errors must surface, not shrink the list
+          if (errorCode(err) === "ENOENT") return;
+          throw err;
         }
         try {
           const parsed: unknown = JSON.parse(current);
@@ -306,16 +320,24 @@ export class JournalStore {
       if (!current.exists) {
         // glm G7: idempotent — if delete intent was already recorded, say so
         const tomb = this.tombstones.get(this.keyHash(key)) ?? 0;
-        return tomb >= rev;
+        // (A1) a DELETE for a not-yet-created file still records intent so its queued PUT cannot resurrect later
+        if (!Number.isSafeInteger(rev) || rev <= 0) return false;
+        if (tomb >= rev) return true;
+        if (rev > tomb + REV_JUMP_CAP) return false;
+        this.tombstones.set(this.keyHash(key), rev);
+        return true;
       }
       if (current.rev !== rev) {
         if (rev > current.rev) {
           // ds R1-2 (revised per glm): DELETE ahead of disk — its PUT is still
           // queued; record intent AND remove the stale file (everything <= rev
           // is deleted), or the queued PUT resurrects deleted text
-          this.tombstones.set(this.keyHash(key), rev);
+          // (A2) validate rev before any filesystem mutation; never commit intent first
+          if (!Number.isSafeInteger(rev) || rev > current.rev + REV_JUMP_CAP) return false;
           if (current.corrupt) await this.preserveCorrupt(filePath);
           else await this.unlinkIgnoreMissing(filePath);
+          // (A2) tombstone only after the filesystem mutation succeeded
+          this.tombstones.set(this.keyHash(key), rev);
           return true;
         }
         return false; // stale DELETE — never touch newer text
@@ -337,7 +359,8 @@ export class JournalStore {
     });
 
     const now = Date.now();
-    const journalFiles: Array<{ filePath: string; size: number; mtimeMs: number; updatedAt: number }> = [];
+    // (B2) journalFiles now carries ino/dev so evictFile can detect replaced files
+    const journalFiles: Array<{ filePath: string; size: number; mtimeMs: number; ino: number; dev: number; updatedAt: number }> = [];
     let totalBytes = 0;
     // glm G8: updatedAt probing reads whole files — only pay for it when the
     // cap is actually exceeded (the common under-cap case stays stat-only).
@@ -358,17 +381,22 @@ export class JournalStore {
       if (!name.endsWith(".json") && !name.includes(".corrupt")) return;
       let size: number;
       let mtimeMs: number;
+      let ino: number;
+      let dev: number;
       try {
         const st = await fs.stat(filePath);
         size = st.size;
         mtimeMs = st.mtimeMs;
+        // (B2) capture ino/dev in the sweep snapshot
+        ino = st.ino;
+        dev = st.dev;
       } catch (err: unknown) {
         if (errorCode(err) !== "ENOENT") {
           log.warn(`[journal] stat failed ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
         }
         return;
       }
-      journalFiles.push({ filePath, size, mtimeMs, updatedAt: mtimeMs });
+      journalFiles.push({ filePath, size, mtimeMs, ino, dev, updatedAt: mtimeMs });
       totalBytes += size;
     };
 
@@ -376,7 +404,9 @@ export class JournalStore {
       try {
         const parsed: unknown = JSON.parse(await fs.readFile(filePath, "utf8"));
         if (isRecord(parsed) && typeof parsed["updatedAt"] === "number" && Number.isFinite(parsed["updatedAt"])) {
-          return parsed["updatedAt"];
+          // (N1) clamp at USE time — future-dated entries sort as just-touched
+          // (pass-1 protected) instead of quarantining the entry as corrupt
+          return Math.min(parsed["updatedAt"], Date.now());
         }
       } catch {
         // corrupt/isolated file — fall back to mtime
@@ -391,7 +421,11 @@ export class JournalStore {
         continue;
       }
       if (!top.isDirectory()) continue;
-      const subEntries = await fs.readdir(topPath, { withFileTypes: true }).catch(() => []);
+      const subEntries = await fs.readdir(topPath, { withFileTypes: true }).catch((err: unknown) => {
+        // (B3) only ENOENT is ignorable — EACCES/EIO/EMFILE must not hide a whole window from cap accounting
+        if (errorCode(err) === "ENOENT") return [];
+        throw err;
+      });
       for (const sub of subEntries) {
         if (sub.isFile()) await inspectFile(join(topPath, sub.name), sub.name);
       }
@@ -408,28 +442,46 @@ export class JournalStore {
     for (const item of journalFiles) {
       if (totalBytes <= this.maxTotalBytes) break;
       if (now - item.updatedAt < PRUNE_RECENT_PROTECT_MS) continue;
-      if (await this.evictFile(item)) totalBytes -= item.size;
+      if (await this.evictFile(item)) {
+        // (B1) zero the recorded size so pass 2 cannot subtract it a second time
+        totalBytes -= item.size;
+        item.size = 0;
+      }
     }
     // pass 2: still over cap — prune regardless of recency
     for (const item of journalFiles) {
       if (totalBytes <= this.maxTotalBytes) break;
-      if (await this.evictFile(item)) totalBytes -= item.size;
+      // (B1) already evicted in pass 1 (size zeroed) — skip to avoid double-subtracting
+      if (item.size === 0) continue;
+      if (await this.evictFile(item)) {
+        totalBytes -= item.size;
+        item.size = 0;
+      }
     }
   }
 
   /** ds R1-1: eviction must not race a live put() — unlink under the key lock,
    *  only if the file was not replaced since the sweep stat, and tombstone the
    *  evicted rev so a stale in-flight PUT cannot resurrect the text. */
-  private async evictFile(item: { filePath: string; size: number; mtimeMs: number }): Promise<boolean> {
+  private async evictFile(item: { filePath: string; size: number; mtimeMs: number; ino: number; dev: number }): Promise<boolean> {
     return this.withKeyLock(item.filePath, async () => {
-      let mtime: number;
+      let mtimeMs: number;
+      let size: number;
+      let ino: number;
+      let dev: number;
       try {
-        mtime = (await fs.stat(item.filePath)).mtimeMs;
+        const st = await fs.stat(item.filePath);
+        mtimeMs = st.mtimeMs;
+        size = st.size;
+        ino = st.ino;
+        dev = st.dev;
       } catch (err: unknown) {
-        if (errorCode(err) === "ENOENT") return false; // already gone (pass 1)
+        // (B1) ENOENT means the bytes are already gone → report evicted so the cap is corrected
+        if (errorCode(err) === "ENOENT") return true;
         throw err;
       }
-      if (mtime !== item.mtimeMs) return false; // replaced since stat — keep it
+      // (B2) mtime/size/ino/dev must all match — else the file was atomically replaced, keep it
+      if (mtimeMs !== item.mtimeMs || size !== item.size || ino !== item.ino || dev !== item.dev) return false;
       const rev = await this.readRevFromFile(item.filePath);
       const removed = await this.unlinkIgnoreMissing(item.filePath);
       if (removed && rev.exists) {
