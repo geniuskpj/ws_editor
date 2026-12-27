@@ -28,9 +28,15 @@ function harness(budgetEffectiveBytes = 10_000_000, openDelayMs = 0): Harness {
     async onSaved(tab) {
       h.saved.push({ wid: tab.wid, path: tab.path });
     },
+    makeViewState(_currentState: unknown, rec: { text: string; cursor: unknown }) {
+      return { rebuilt: true, text: rec.text, cursor: rec.cursor };
+    },
   });
   const state: unknown[] = [];
-  mgr.registerView({ setState(s: unknown) { state.push(s); h.views.push(s); } });
+  mgr.registerView({
+    state: { doc: { length: 0 }, update: (spec: unknown) => spec },
+    setState(s: unknown) { state.push(s); h.views.push(s); },
+  });
   h.mgr = mgr;
   return h;
 }

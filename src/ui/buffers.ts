@@ -25,6 +25,9 @@ export interface LoadResult {
 
 export interface EditorViewLike {
   setState(state: unknown): void;
+  /** the real EditorView exposes its EditorState — combined with
+   *  opts.makeViewState to rebuild states without importing CM here */
+  readonly state: unknown;
 }
 
 export interface BufferRecord {
@@ -52,6 +55,10 @@ export interface BufferManagerOpts {
   /** Ownership rule (reviewer-2 #12): emit the authoritative TabInfo after every
    *  record mutation; the caller applies it to the store via reducers only. */
   onTabChange?: (tab: TabInfo) => void;
+  /** (smoke BLOCKER fix) rebuild a view state keeping extensions — the real
+   *  impl is EditorState.update({changes, selection}); injected so this module
+   *  stays CM-agnostic and fake views work in tests. */
+  makeViewState: (currentState: unknown, rec: { text: string; cursor: unknown }) => unknown;
   journalWaitMs?: (bytes: number) => number;
   onJournalError?: (err: unknown) => void;
 }
@@ -189,7 +196,11 @@ export class BufferManager {
 
   #applyToView(rec: BufferRecord): void {
     if (this.#view === null) return;
-    this.#view.setState({ doc: rec.text, cursor: rec.cursor, scroll: rec.scroll });
+    // (smoke BLOCKER, "e.facet is not a function") setState requires a real
+    // EditorState — the old plain {doc,cursor,scroll} object made CM read
+    // `.facet` off it and KILLED the editor on every open. The injected
+    // makeViewState builds a sibling state that KEEPS all extensions.
+    this.#view.setState(this.#opts.makeViewState(this.#view.state, { text: rec.text, cursor: rec.cursor }));
   }
 
   markDirty(wid: string, path: string, text: string): void {

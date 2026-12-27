@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { Compartment } from "@codemirror/state";
+import { Compartment, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { BufferManager } from "./buffers";
 import type { LoadResult } from "./buffers";
@@ -200,19 +200,36 @@ const buffers = new BufferManager({
   onTabChange(tab: TabInfo): void {
     store.update((s: StoreState) => touch(s, tab.wid, tab.path));
   },
+  // (smoke BLOCKER fix) rebuild the CM state KEEPING all extensions — the old
+  // plain-object setState threw "e.facet is not a function" on every open
+  makeViewState(currentState: unknown, rec: { text: string; cursor: unknown }): unknown {
+    const state = currentState as EditorState;
+    const cur = rec.cursor as { anchor?: unknown; head?: unknown } | null | undefined;
+    const anchor = typeof cur?.anchor === "number" ? cur.anchor : undefined;
+    const head = typeof cur?.head === "number" ? cur.head : anchor;
+    return state.update({
+      changes: { from: 0, to: state.doc.length, insert: rec.text },
+      ...(anchor !== undefined ? { selection: { anchor, head: head ?? anchor } } : {}),
+    });
+  },
 });
 
 export function App() {
   // Step 2: React/Preact state mirror subscribed to module-scope store.
   const [storeState, setStoreState] = useState(latestStoreState);
   const [path, setPath] = useState(loadState().lastPath ?? "");
-  const [token, setToken] = useState(loadState().token ?? ""); // (ux) visible bearer input
-  const [bootNonce, setBootNonce] = useState(0); // (ux) re-run boot after a token change
+  // (astra ux P0) token/session flow: first-run paste dialog with verification —
+  // localStorage is per-origin, so EVERY host needs its own connect
+  const storedToken = loadState().token ?? "";
+  const [tokenDraft, setTokenDraft] = useState(storedToken);
+  const [sessionOpen, setSessionOpen] = useState(storedToken === "");
+  const [bootNonce, setBootNonce] = useState(0); // re-run boot after a token change
   const [status, setStatus] = useState("ready");
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [pendingClosePath, setPendingClosePath] = useState<string | null>(null);
   const [recoveryEntries, setRecoveryEntries] = useState<RecoveryEntry[]>([]);
   const [recoveryBusy, setRecoveryBusy] = useState<string | null>(null); // neon t2-1
+  const [recoveryCollapsed, setRecoveryCollapsed] = useState(false); // (astra ux P1)
   const [treeRefresh, setTreeRefresh] = useState(0);  const [showHidden, setShowHidden] = useState(false);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -407,6 +424,23 @@ export function App() {
       cancelled = true;
     };
   }, [bootNonce]); // (ux) re-run the boot (recovery list) after a token change
+
+  // (astra ux P0) a 401 means the stored token is wrong — reopen the dialog
+  useEffect(() => {
+    if (status.includes("401") || status.includes("unauthorized")) setSessionOpen(true);
+  }, [status]);
+
+  const connectSession = useCallback((): void => {
+    const next = tokenDraft.trim();
+    saveState({ token: next });
+    if (next === "") {
+      setSessionOpen(true); // empty paste = stay in the dialog
+      return;
+    }
+    setSessionOpen(false);
+    setBootNonce((n) => n + 1); // re-fetch the recovery list with the new token
+    setStatus("connecting…");
+  }, [tokenDraft]);
 
   // Step 6: file open — GET /api/ws/file (via BufferManager.open) -> store.openTab -> buffers.activate -> view update.
   const openFileAtPath = useCallback(
@@ -824,49 +858,62 @@ export function App() {
 return (
   <div class="app">
     <header>
-      {/* (ux) the bearer token had NO input field — the console/localStorage was
-          the only way, and localStorage is PER-ORIGIN (127.0.0.1 ≠ localhost),
-          which is why the token "did not work" across hosts */}
-      <input
-        class="token"
-        type="password"
-        placeholder="bearer token"
-        title="bearer token from the server console (saved per-origin)"
-        value={token}
-        style={
-          status.includes("401") || status.includes("unauthorized")
-            ? { borderColor: "#e06c75" }
-            : undefined
-        }
-        onInput={(e) => setToken(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
-        }}
-        onBlur={() => {
-          const next = token.trim();
-          if (next === (loadState().token ?? "")) return;
-          saveState({ token: next });
-          setBootNonce((n) => n + 1); // re-fetch the recovery list with the new token
-          setStatus(next === "" ? "token cleared" : "token saved");
-        }}
-      />
-      <input
-        class="path"
-        type="text"
-        value={path}
-        onInput={(e) => setPath(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") void openFileAtPath(path);
-        }}
-      />
-      <button type="button" onClick={() => void openFileAtPath(path)}>
-        Open
-      </button>
-      <button type="button" onClick={() => void save()}>
-        Save
-      </button>
+      {/* (astra ux P0) three zones: session | document | status */}
+      <div class="session-zone">
+        <button
+          type="button"
+          class={status.includes("401") || status.includes("unauthorized") ? "session-btn warn" : "session-btn"}
+          title="replace the bearer token for this origin"
+          onClick={() => setSessionOpen(true)}
+        >
+          {status.includes("401") || status.includes("unauthorized") ? "⚠ session" : "session"}
+        </button>
+      </div>
+      <div class="document-zone">
+        <input
+          class="path"
+          type="text"
+          value={path}
+          onInput={(e) => setPath(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void openFileAtPath(path);
+          }}
+        />
+        <button type="button" disabled={sessionOpen} onClick={() => void openFileAtPath(path)}>
+          Open
+        </button>
+        <button type="button" disabled={sessionOpen} onClick={() => void save()}>
+          Save
+        </button>
+      </div>
       <span class="status">{status}</span>
     </header>
+    {sessionOpen && (
+      <div class="session-overlay">
+        <div class="session-dialog" role="dialog" aria-label="connect to your local editor">
+          <h2>Connect to your local editor</h2>
+          {(status.includes("401") || status.includes("unauthorized")) && (
+            <p class="session-error">Token rejected — paste the current token from the dev terminal.</p>
+          )}
+          <input
+            type="password"
+            placeholder="paste the bearer token"
+            value={tokenDraft}
+            onInput={(e) => setTokenDraft(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") connectSession();
+            }}
+          />
+          <button type="button" class="session-connect" onClick={connectSession}>
+            Connect
+          </button>
+          <p class="session-hint">
+            `npm run dev` prints the token. It is saved for THIS origin only —
+            127.0.0.1 and localhost each need their own connect.
+          </p>
+        </div>
+      </div>
+    )}
     {conflict !== null && (
       <div
         class="conflict-bar"
@@ -925,14 +972,27 @@ return (
           onDirtyCloseAttempt={(p) => handleDirtyCloseAttempt(p)}
         />
         <div class="editor-host" ref={hostRef} />
-        {recoveryEntries.length > 0 && (
+        {recoveryEntries.length > 0 && !recoveryCollapsed && (
           <RecoveryPanel
             entries={recoveryEntries}
             busy={recoveryBusy}
             onRestore={(item) => void handleRecoveryRestore(item)}
             onDiscard={(item) => void handleRecoveryDiscard(item)}
-            onClose={handleRecoveryClose}
+            onClose={() => {
+              handleRecoveryClose();
+              setRecoveryCollapsed(false);
+            }}
           />
+        )}
+        {/* (astra ux P1) collapsed summary keeps editing unblocked */}
+        {recoveryEntries.length > 0 && recoveryCollapsed && (
+          <button
+            type="button"
+            class="recovery-summary"
+            onClick={() => setRecoveryCollapsed(false)}
+          >
+            {`${recoveryEntries.length} unsaved draft${recoveryEntries.length === 1 ? "" : "s"} found · Review`}
+          </button>
         )}
       </div>
     </div>
