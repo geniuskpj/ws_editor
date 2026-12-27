@@ -910,6 +910,7 @@ return (
           <p class="session-hint">
             `npm run dev` prints the token. It is saved for THIS origin only —
             127.0.0.1 and localhost each need their own connect.
+            {` (build ${document.querySelector('meta[name="app-build"]')?.getAttribute("content") ?? "unknown"})`}
           </p>
         </div>
       </div>

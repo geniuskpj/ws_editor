@@ -1,7 +1,7 @@
 // UI build (plan.md §10.4): esm + splitting; lazy language chunks land in
 // chunks/ and are excluded from the initial-load budget by measure.ts.
 import { build } from "esbuild";
-import { copyFile, mkdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 
 const result = await build({
   entryPoints: { app: "src/ui/index.tsx" },
@@ -22,5 +22,12 @@ const result = await build({
 });
 
 await mkdir("dist/public", { recursive: true });
-await copyFile("src/ui/index.html", "dist/public/index.html");
+// (smoke feedback) build stamp so the RUNNING UI is identifiable on sight —
+// the session dialog shows it; a stale server/browser is instantly visible
+const buildStamp = new Date().toISOString().replace("T", " ").slice(0, 19);
+const indexHtml = await readFile("src/ui/index.html", "utf8");
+await writeFile(
+  "dist/public/index.html",
+  indexHtml.replace("</head>", `  <meta name="app-build" content="${buildStamp}" />\n  </head>`),
+);
 await writeFile("dist/ui-meta.json", JSON.stringify(result.metafile, null, 2));
