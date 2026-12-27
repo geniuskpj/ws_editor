@@ -47,6 +47,7 @@ retry policies, refusal recipe). Rule reminders kept here:
 - Reviewer-2 ds passes: buffers.ts (12+10 findings applied), store.ts (7 findings applied), tabs/recovery (glm-5.3 pass). journal.ts review debt remains.
 - Coding-backend constraint (FINAL, 15+ tests): project mode ALWAYS runs the file-block parser → prose reviews get dropped. Reviews must use ask.php inline. Code production (auto + FILE blocks) works. See ws/hanchat_ui_test/STATUS.md for the full model matrix + pipeline analysis.
 - M1 review program COMPLETE through commit `M1(11)`: journal.ts 4 rounds (ds/glm/neon/astra — 26 findings), journalClient/tree/watch/config/server/events (ds — 34), App.tsx (ds P1 + helium P2 — 14), helium verify (6), neon 3-turn session rerun (5, MEMORY-OK, caught 5xx-misclassification + restore-clobber). ALL applied; 34/34 green, budgets PASS; deferred items in development.md ledger. Harness consolidated: hanchat-neon-history-harness.mjs --file/--split-marker (generic 3-turn mode).
+- Neon standard-format sessions over the remaining P1/P2 files (commits M1(15)-(17), harness generic mode --bg/--codeN/--qN/--dry): server.ts (3T — HTTPException 5xx redact, fs errno map, serveStatic realpath symlink containment, error-response headers), events.ts+routes.ts (2T gap-targeted — 30s ping/pong dead-peer heartbeat, chunked-PUT stream cap, meta bounds, DELETE rev>=1, path cap), buffer-logic/tree/watch/config (2T — NaN eviction hardening, errorByDir rendered, toggleDir updater side-effect, watch #disposed, origin scheme requirement, port 0, host trim). ALL applied; 34/34 green.
 - planm1.md §7 DoD checked off (2026-12-27): TWO gaps remain before PR — (1) tree rename/delete UI actions missing (server PATCH/DELETE routes exist; tree.tsx wires open/refresh only), (2) manual kill-browser recovery smoke NOT run. One intentional divergence annotated: Overwrite re-stats disk mtime and sends it as base (supersedes plan's "Overwrite sends no base").
 - Remaining M1: tree rename/delete wiring → dev-server smoke (open/edit/save/journal round-trip + kill-recovery, documented here) → PR `m1-journal-sessions` → main (body = planm1 §1 + §7 + measurements).
 - hanchat.ts edits pending NEXT pi restart: workspace-root path resolution, 45s idle guard + 180s timeout, model_info capture, CODE_DEFAULT_MODEL glm-5.3 + fallback chain (deepseek-v4.1-flash → gpt-6.2-sol → gpt-6.3-astra).
@@ -67,7 +68,7 @@ retry policies, refusal recipe). Rule reminders kept here:
 
 ## Next steps
 
-1. **Finish M1** (branch `m1-journal-sessions`): tree rename/delete wiring (planm1 §7 gap) → dev-server smoke incl. kill-recovery (document here) → PR → squash-merge to `main`.
+1. **Finish M1** (branch `m1-journal-sessions`): tree rename/delete wiring (planm1 §7 gap) → USER manual UI check + kill-recovery smoke (document here) → PR → squash-merge to `main`.
 2. **M2** per plan: terminal dock (branch `m2-terminal-dock`) — wire pi-web-ui terminal tiers (script.exe PTY → ConPTY → pipes) into `src/terminal/local.ts` stub.
 3. Spike when ssh2 + sshd target available; Bun compile when bun installed.
 4. Keep PROGRESS.md updated after every session (it is the agent's memory); update planm1 §7 checkboxes as items close.

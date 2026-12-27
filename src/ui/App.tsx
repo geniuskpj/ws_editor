@@ -871,7 +871,18 @@ return (
         <FileTree
           onOpenFile={(p) => void openFileAtPath(p)}
           refreshSignal={treeRefresh}
-          showHidden={showHidden}        />
+          showHidden={showHidden}
+          onMutated={(kind, from, to) => {
+            // (planm1 §7) a renamed/deleted OPEN file must follow: retarget the
+            // editor path or close its tab — server content already moved
+            setTreeRefresh((n) => n + 1);
+            if (kind === "renamed" && latestStoreState.activePath === from) {
+              void openFileAtPath(to ?? from, true);
+            } else if (kind === "deleted" && latestStoreState.tabs.some((t) => t.path === from)) {
+              closeTabByPath(from);
+            }
+          }}
+        />
       </aside>
       <div class="main-col">
         <Tabs

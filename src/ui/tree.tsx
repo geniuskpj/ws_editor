@@ -8,9 +8,12 @@ export interface WsFileEntry {
   mtimeMs: number;
 }
 
-export interface FileTreeProps {  onOpenFile: (path: string) => void;
+export interface FileTreeProps {
+  onOpenFile: (path: string) => void;
   refreshSignal: number;
   showHidden: boolean;
+  /** (planm1 §7 gap) fire after rename/delete so the app can reload the file */
+  onMutated?: (kind: "renamed" | "deleted", from: string, to?: string) => void;
 }
 
 function readAuthToken(): string {
@@ -26,6 +29,11 @@ function readAuthToken(): string {
 
 function joinPath(dir: string, name: string): string {
   return dir === "." ? name : `${dir}/${name}`;
+}
+
+function dirOf(filePath: string): string {
+  const cut = filePath.lastIndexOf("/");
+  return cut === -1 ? "." : filePath.slice(0, cut);
 }
 
 async function fetchDir(dirPath: string): Promise<WsFileEntry[]> {
@@ -47,6 +55,7 @@ export function FileTree({
   onOpenFile,
   refreshSignal,
   showHidden,
+  onMutated,
 }: FileTreeProps): JSX.Element {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(["."]));
   const [childrenByDir, setChildrenByDir] = useState<Record<string, WsFileEntry[]>>({});
@@ -84,6 +93,48 @@ export function FileTree({
     if (!dirs.includes(".")) dirs.unshift(".");
     void Promise.all(dirs.map((d) => loadDir(d)));
   }, [refreshSignal, loadDir]);
+
+  // (planm1 §7 gap) rename/delete actions — server routes PATCH/DELETE /api/ws/file
+  const renameFile = useCallback(
+    async (filePath: string): Promise<void> => {
+      const next = window.prompt("rename to", filePath);
+      if (next === null || next.trim() === "" || next.trim() === filePath) return;
+      const token = readAuthToken();
+      const res = await fetch("/api/ws/file", {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ path: filePath, to: next.trim() }),
+      });
+      if (!res.ok) {
+        setErrorByDir((prev) => ({ ...prev, [dirOf(filePath)]: `rename failed: HTTP ${res.status}` }));
+        return;
+      }
+      await loadDir(dirOf(next.trim()));
+      onMutated?.("renamed", filePath, next.trim());
+    },
+    [loadDir, onMutated],
+  );
+
+  const deleteFile = useCallback(
+    async (filePath: string): Promise<void> => {
+      if (!window.confirm(`delete ${filePath}?`)) return;
+      const token = readAuthToken();
+      const res = await fetch(`/api/ws/file?path=${encodeURIComponent(filePath)}`, {
+        method: "DELETE",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        setErrorByDir((prev) => ({ ...prev, [dirOf(filePath)]: `delete failed: HTTP ${res.status}` }));
+        return;
+      }
+      await loadDir(dirOf(filePath));
+      onMutated?.("deleted", filePath);
+    },
+    [loadDir, onMutated],
+  );
 
   const toggleDir = useCallback(
     (dirPath: string): void => {
@@ -128,10 +179,41 @@ export function FileTree({
           key={fullPath}
           role="treeitem"
           aria-expanded={isDir ? isOpen : undefined}
-          style={{ paddingLeft: `${depth * 14}px`, cursor: "pointer", userSelect: "none" }}
+          style={{
+            paddingLeft: `${depth * 14}px`,
+            cursor: "pointer",
+            userSelect: "none",
+            display: "flex",
+            alignItems: "center",
+            gap: "4px",
+          }}
           onClick={() => (isDir ? toggleDir(fullPath) : onOpenFile(fullPath))}
         >
-          <span>{glyph}</span> <span>{entry.name}</span>
+          <span>{glyph}</span> <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>{entry.name}</span>
+          {/* (planm1 §7) inline rename/delete — stopPropagation so the row click
+              doesn't open/toggle; confirm() guards the destructive delete */}
+          <button
+            type="button"
+            title={`rename ${entry.name}`}
+            style={{ border: "none", background: "transparent", cursor: "pointer", padding: "0 2px", color: "#8b93a1" }}
+            onClick={(e) => {
+              e.stopPropagation();
+              void renameFile(fullPath);
+            }}
+          >
+            {"✎"}
+          </button>
+          <button
+            type="button"
+            title={`delete ${entry.name}`}
+            style={{ border: "none", background: "transparent", cursor: "pointer", padding: "0 2px", color: "#8b93a1" }}
+            onClick={(e) => {
+              e.stopPropagation();
+              void deleteFile(fullPath);
+            }}
+          >
+            {"×"}
+          </button>
         </div>,
       );
 
