@@ -43,6 +43,7 @@ interface PathState {
   inFlightText: string | undefined;
   lastAckedText: string | undefined;
   queued: PendingPayload | undefined;
+  attempts: number; // (helium V1) transient-failure retry cap
 }
 
 const CEILING_MS = 15_000;
@@ -144,6 +145,7 @@ export function scheduleJournal(
       inFlightText: undefined,
       lastAckedText: undefined,
       queued: undefined,
+      attempts: 0,
     };
     states.set(tab.path, st);
   }
@@ -198,6 +200,8 @@ async function drainPath(path: string): Promise<void> {
 
   let settled = false;
   try {
+    // (helium V4) a PUT completing after remove() must not retry/ack/conflict
+    const live = (): boolean => states.get(path) === st;
     let res = await fetch(putUrl(payload.tab.wid, c.windowId), {
       method: "PUT",
       headers: {
@@ -207,7 +211,7 @@ async function drainPath(path: string): Promise<void> {
       body: payload.text,
     });
     // (ds batchA #6) token may have been refreshed since enqueue — one retry on 401
-    if (res.status === 401) {
+    if (res.status === 401 && live()) {
       res = await fetch(putUrl(payload.tab.wid, c.windowId), {
         method: "PUT",
         headers: {
@@ -217,16 +221,21 @@ async function drainPath(path: string): Promise<void> {
         body: payload.text,
       });
     }
+    if (!live()) return; // (helium V4) removed/superseded — no ack, no conflict
     if (res.ok) {
       st.lastAckedText = payload.text; // (ds batchA #10) res.ok, not === 200
       payload.onAck?.();
       settled = true;
-    } else {
-      // (ds batchA #1) conflict must surface, transient loss must not happen
+      st.attempts = 0;
+    } else if (res.status === 409 || (res.status >= 400 && res.status !== 408 && res.status !== 429)) {
+      // (helium V1) permanent 4xx: surface ONCE — requeueing would retry the
+      // same stale payload forever and spam onConflict
       if (res.status === 409) c.onConflict?.(payload.tab.path, res.status);
+      settled = true;
     }
+    // 408/429/5xx fall through: transient — requeued below with a cap
   } catch {
-    // (ds batchA #1) network failure — payload requeued below
+    // (ds batchA #1) network failure — payload requeued below with a cap
   } finally {
     st.inFlight = false;
     st.inFlightText = undefined;
@@ -236,17 +245,27 @@ async function drainPath(path: string): Promise<void> {
     // `as` defeats CFA narrowing from the pre-try `st.queued = undefined`
     const queued = st.queued as PendingPayload | undefined;
     if (!settled && queued === undefined) {
-      // (ds batchA #1/#7) restore the payload and retry with debounce backoff
+      // (ds batchA #1/#7 + helium V1) restore the payload and retry with
+      // debounce backoff — capped, so a dead server cannot retry forever
+      st.attempts += 1;
+      if (st.attempts > 5) {
+        c.onConflict?.(payload.tab.path, 0); // 0 = gave up (transport)
+        return;
+      }
       st.queued = payload;
       if (st.firstDirtyMs === undefined) st.firstDirtyMs = Date.now();
+      // (helium V6) respect the 15s flush ceiling even in the retry path
+      const ceilingLeft = Math.max(0, CEILING_MS - (Date.now() - st.firstDirtyMs));
       st.timer = window.setTimeout(() => {
         void drainPath(path);
-      }, debounceMsForSize(payload.bytes));
+      }, Math.min(debounceMsForSize(payload.bytes), ceilingLeft));
     } else if (queued !== undefined) {
       // (ds batchA #7) queued during flight — debounce, not an immediate drain
       st.timer = window.setTimeout(() => {
         void drainPath(path);
       }, debounceMsForSize(queued.bytes));
+    } else {
+      st.attempts = 0; // settled clean
     }
   }
 }export function flushPending(): void {
@@ -276,7 +295,22 @@ async function drainPath(path: string): Promise<void> {
     }
     st.queued = undefined;
     st.firstDirtyMs = undefined;
+    // (helium V3) the keepalive PUT is a real in-flight op — mark it so a
+    // surviving page's drainPath cannot invert stale-over-new against it
+    st.inFlight = true;
+    st.inFlightText = payload.text;
 
+    const restore = (): void => {
+      // (helium V2) a restored payload MUST carry a timer or it strands forever
+      if (states.get(path) !== st) return;
+      st.queued = payload;
+      if (st.firstDirtyMs === undefined) st.firstDirtyMs = Date.now();
+      if (st.timer === undefined) {
+        st.timer = window.setTimeout(() => {
+          void drainPath(path);
+        }, debounceMsForSize(payload.bytes));
+      }
+    };
     try {
       void fetch(putUrl(payload.tab.wid, c.windowId), {
         method: "PUT",
@@ -286,10 +320,27 @@ async function drainPath(path: string): Promise<void> {
           "x-wsed-meta": buildMetaHeader(payload.tab),
         },
         body: payload.text,
-      });
+      })
+        .then((res) => {
+          if (states.get(path) !== st) return; // removed while in flight
+          st.inFlight = false;
+          st.inFlightText = undefined;
+          if (res.ok) {
+            st.lastAckedText = payload.text;
+            payload.onAck?.();
+          } else {
+            restore(); // non-ok on a surviving page — retry via the queue
+          }
+        })
+        .catch(() => {
+          st.inFlight = false;
+          st.inFlightText = undefined;
+          restore(); // (ds batchA #2) unload fetch failed — retry via the queue
+        });
     } catch {
-      // (ds batchA #2) unload fetch failed — restore for the next drain
-      st.queued = payload;
+      st.inFlight = false;
+      st.inFlightText = undefined;
+      restore();
     }
   }
 }

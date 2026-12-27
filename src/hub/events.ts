@@ -175,7 +175,9 @@ export function attachEventsHub(
           }
           let st = states.get(wid);
           if (st === undefined) {
-            st = { seq: 0, sockets: new Set(), unsub: null, watching: false };
+            // (helium V5) seed from the OUTLIVING seq map — a fresh WidState
+            // with seq 0 would emit a resync watermark BEHIND delivered seqs
+            st = { seq: seqs.get(wid) ?? 0, sockets: new Set(), unsub: null, watching: false };
             states.set(wid, st);
           }
           st.sockets.add(client);
