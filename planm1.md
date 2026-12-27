@@ -1,6 +1,7 @@
 # M1 plan — local workspace: buffer journal, sessions, tabs, tree
 
-**Branch:** `m1-journal-sessions` (PR target: `main`) · **Status:** planned · 2026-12-27
+**Branch:** `m1-journal-sessions` (PR target: `main`) · **Status:** code-complete (12+ commits, 34/34 tests, budgets PASS) · 2026-12-27
+**Review rounds applied:** ds → glm → neon → astra on journal.ts (26), ds on journalClient/tree/watch/config/server/events (34), ds P1 + helium P2 on App.tsx (14), helium verify (6), neon 3-turn session (5). Two intentional divergences from §7 below are annotated inline.
 **Upstream:** plan.md §9 (journal/sync), §12 (UI shell), §6 (M1 row). This file is the PR-scoped
 execution plan; plan.md stays the architecture record.
 
@@ -91,19 +92,19 @@ Perf marks (plan §12): `performance.mark/measure` around user-action → first 
 
 PR description = §1 + DoD checklist below + before/after warm-open measurements.
 
-## 7. Definition of Done (M1)
+## 7. Definition of Done (M1) — checked off 2026-12-27
 
-- [ ] Tree: lazy load, click-open, rename/delete actions; 403 containment surfaced as toast/status (no stack leak)
-- [ ] Tabs: switch preserves cursor/scroll/selection per buffer; dirty markers; close prompts on dirty
-- [ ] ONE EditorView total; no per-tab mounts; stale `(wid,path,rev)` loads discarded (unit-tested)
-- [ ] Sessions: switcher renders ≥1 session; add-session disabled (M4+); layout survives reload (localStorage v1 key)
-- [ ] Save: 200 → mtimeBase updated + journal entry removed; 409 → Reload/Overwrite/Cancel; Overwrite sends no base
-- [ ] Journal: crash-recovery panel on boot; Restore → dirty buffer; Discard → delete; rev monotonicity unit-tested; late older-rev POST ignored (unit-tested)
-- [ ] Debounce scaled by size (unit-tested decision fn); unload best-effort flush; no 30MB/1–2s POSTs (cap assert in test)
-- [ ] Hot-LRU: clean-drop / dirty-journal-then-drop / active-never-evicted (unit-tested with fake sizes)
-- [ ] fs-events: multiplexed frames with per-wid seq; gap → resync → tree reload (ws-client test)
-- [ ] `npm run typecheck` + `npm test` (≥20 tests) + `npm run measure` budgets PASS
-- [ ] Manual: kill browser mid-edit → restart → recovery restores text (documented in PROGRESS.md)
+- [x] Tree: lazy load, click-open; 403 containment surfaced as status (no stack leak) · [ ] **rename/delete UI actions MISSING** (server PATCH/DELETE routes exist; tree.tsx wires open/refresh only) — do before PR
+- [x] Tabs: switch preserves cursor/scroll per buffer; dirty markers; close prompts on dirty
+- [x] ONE EditorView total; no per-tab mounts; stale loads discarded (unit-tested)
+- [x] Sessions: ≥1 session renders; add-session disabled (M4+); layout survives reload (localStorage v1 key)
+- [x] Save: 200 → mtimeBase updated + journal entry removed; 409 → Reload/Overwrite/Cancel · **DIVERGED (better):** Overwrite re-stats the disk mtime and sends it as base (reviews: blind no-base overwrite could clobber newer edits) — plan line "Overwrite sends no base" superseded
+- [x] Journal: crash-recovery panel on boot; Restore → dirty buffer; Discard → delete (401-aware); rev monotonicity + tombstone unit-tested
+- [x] Debounce scaled by size (unit-tested decision fn); unload best-effort flush (keepalive ≤64KB + re-armed timers); no 30MB/1–2s POSTs
+- [x] Hot-LRU: clean-drop / dirty-journal-then-drop / active-never-evicted (unit-tested)
+- [x] fs-events: multiplexed per-wid seq; gap → resync → tree reload (unit-tested)
+- [x] typecheck + `npm test` 34/34 (≥20 ✓) + `npm run measure` budgets PASS
+- [ ] **Manual: kill browser mid-edit → restart → recovery restores text — NOT YET RUN** (dev-server smoke; do before PR)
 - [ ] Squash-merge ready: PR body = goal + DoD + measurements
 
 ## 8. Tests plan

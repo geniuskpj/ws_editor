@@ -124,7 +124,7 @@ ws/ws_editor/
 | M | Deliverable | Acceptance |
 |---|---|---|
 | M0 | Scaffold + build pipeline (**+ ssh2×Bun compatibility spike**) | `npm run build` emits UI+server; `bun build --compile` smoke test boots and serves on Windows; ssh2 handshake+SFTP+PTY verified in the compiled exe **VERIFY** |
-| M1 | Local file tree + CM6 editing + save | open/edit/save round-trip incl. conflict 409 path; containment 403 tests |
+| M1 | Local file tree + CM6 editing + save | open/edit/save round-trip incl. conflict 409 path; containment 403 tests · **status:** code-complete on `m1-journal-sessions` (34/34, budgets PASS, 4-round review); pending: tree rename/delete UI + kill-recovery smoke → PR |
 | M2 | Terminal dock (local) | shell spawn/resize/replay/restart; PTY tiers fall back correctly |
 | M3 | Highlighting + MD/HTML preview | lazy lang pack loads; preview CSP/sandbox isolation tests pass |
 | M4 | SSH/SFTP browse + edit (transport A) | CRUD + conflict tests against OpenSSH; host-key pinning UX |
