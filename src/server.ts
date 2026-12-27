@@ -164,8 +164,11 @@ export function createApp(cfg: EditorConfig): AppParts {
   });
 
   // --- static UI: disk first (dev / node package), embedded manifest as fallback ---
+  // (smoke feedback + ds server #8) existence is checked PER REQUEST in dev —
+  // a startup-time snapshot served stale embedded UI after a rebuild
   const diskRoot = cfg.packaged ? null : path.resolve(process.cwd(), "dist", "public");
-  const diskExists = diskRoot !== null && existsSync(diskRoot);
+  const diskExists = (): boolean =>
+    diskRoot !== null && existsSync(diskRoot);
 
   const mimeFor = (p: string): string => MIME[path.extname(p).toLowerCase()] ?? "application/octet-stream";
 
@@ -183,7 +186,7 @@ export function createApp(cfg: EditorConfig): AppParts {
     // the old code checked `..` on the raw path but looked up assets with it too
     const relFile = path.posix.normalize(clean === "" ? "index.html" : clean);
     if (relFile.split("/").includes("..") || path.posix.isAbsolute(relFile)) return null;
-    if (diskRoot !== null && diskExists) {
+    if (diskRoot !== null && diskExists()) {
       const full = path.resolve(diskRoot, relFile);
       if (full === diskRoot || full.startsWith(diskRoot + path.sep)) {
         try {
