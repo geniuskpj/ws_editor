@@ -220,6 +220,7 @@ export function App() {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const navSeqRef = useRef(0); // (helium P2-3) monotonic open/select ordering
+  const langSeqRef = useRef(0); // (ds appP1-5) monotonic language-load ordering
   const recoveryBusyRef = useRef<string | null>(null); // (helium P2-6) sync re-entry guard
   const langComp = useRef(new Compartment());
   const suppressEditRef = useRef(false);
@@ -243,13 +244,15 @@ export function App() {
   }, []);
 
   const applyLanguage = useCallback(async (filePath: string): Promise<void> => {
+    // (ds appP1-5) a SLOW earlier language load must not reconfigure over a
+    // faster later one — sequence-token discard, same pattern as navSeq
+    const seq = ++langSeqRef.current;
     const lang = await loadLanguage(extLanguage(filePath));
     const view = viewRef.current;
-    if (view !== null) {
-      view.dispatch({
-        effects: langComp.current.reconfigure(lang === null ? [] : [lang]),
-      });
-    }
+    if (seq !== langSeqRef.current || view === null) return;
+    view.dispatch({
+      effects: langComp.current.reconfigure(lang === null ? [] : [lang]),
+    });
   }, []);
 
   // Step 11: batch buffer eviction after edit bursts.

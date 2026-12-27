@@ -94,9 +94,13 @@ export function initJournalClient(opts: JournalClientOpts): void {
 
 export async function listEntries(): Promise<JournalEntryLite[]> {
   const c = requireCfg();
-  const url = `/api/journal/entries?wid=${encodeURIComponent(c.wid)}&windowId=${encodeURIComponent(c.windowId)}`;  const res = await fetch(url, {
+  const url = `/api/journal/entries?wid=${encodeURIComponent(c.wid)}&windowId=${encodeURIComponent(c.windowId)}`;  let res = await fetch(url, {
     headers: { Authorization: `Bearer ${c.token()}` },
   });
+  // (helium v1-harness) drainPath retries 401 once — listEntries must too
+  if (res.status === 401) {
+    res = await fetch(url, { headers: { Authorization: `Bearer ${c.token()}` } });
+  }
   if (!res.ok) throw new Error(`listEntries failed: ${res.status}`);
   const data = (await res.json()) as { entries?: RawJournalEntry[] };
   // (ds batchA #10) defensive: a malformed body must not become a TypeError
@@ -117,18 +121,34 @@ export async function remove(path: string, rev: number): Promise<void> {
   if (st) {
     if (st.timer !== undefined) clearTimeout(st.timer);
     st.queued = undefined; // ds batchA #4: stale drainPath must not re-drain
-    states.delete(path);
+    // (helium v1-harness) keep the map entry until the DELETE SUCCEEDS — a
+    // 401/failure must not wipe local state while the server entry survives
+    st.timer = undefined;
+  } else {
+    // no queued state — still proceed with the server DELETE (idempotent)
   }
   const url =
     `/api/journal/entry?wid=${encodeURIComponent(c.wid)}` +
     `&windowId=${encodeURIComponent(c.windowId)}` +
     `&path=${encodeURIComponent(path)}` +
     `&rev=${encodeURIComponent(String(rev))}`;
-  const res = await fetch(url, {
+  let res = await fetch(url, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${c.token()}` },
   });
-  if (!res.ok) throw new Error(`remove failed: ${res.status}`); // DEBUG-LATER: ignore 404 if desired
+  // (helium v1-harness) one refreshed-token retry, matching drainPath
+  if (res.status === 401) {
+    res = await fetch(url, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${c.token()}` },
+    });
+  }
+  if (!res.ok) {
+    // (helium v1-harness) delete failed server-side — keep any live state so
+    // the queued path state is not silently diverged from the server
+    throw new Error(`remove failed: ${res.status}`);
+  }
+  if (st) states.delete(path);
 }
 
 export function scheduleJournal(
@@ -235,7 +255,8 @@ async function drainPath(path: string): Promise<void> {
     } else if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
       // (neon-rerun FIX) permanent 4xx ONLY — the previous `>= 400` condition
       // swallowed ALL 5xx into this branch and silently dropped unsaved text
-      if (res.status === 409) c.onConflict?.(payload.tab.path, res.status);
+      // (helium v1-harness) a persistent 401 must surface too, not drop silently
+      c.onConflict?.(payload.tab.path, res.status);
       settled = true;
     }
     // 408/429/5xx fall through: transient — requeued below with a cap
