@@ -52,12 +52,23 @@ export function attachEventsHub(
   if (opts.token === "") throw new Error("attachEventsHub requires a non-empty token");
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 + 4096 });
   const states = new Map<string, WidState>();
+  // (ds events #1) per-wid seq counters MUST outlive WidState — deleting the
+  // state on last-socket-close reset seq to 0, colliding with delivered seqs
+  const seqs = new Map<string, number>();
 
   const send = (client: WebSocket, frame: ServerFrame): void => {
     if (client.readyState !== WebSocket.OPEN) return;
-    // backpressure: drop only droppable "fs" metadata; resync/pong always go
-    if (frame.type === "fs" && client.bufferedAmount > MAX_CLIENT_BUFFERED) return;
-    client.send(JSON.stringify(frame));
+    // (ds events #4) backpressure: resync is the only must-deliver frame —
+    // droppable fs AND pong both yield under buffer pressure
+    if (frame.type !== "resync" && client.bufferedAmount > MAX_CLIENT_BUFFERED) return;
+    try {
+      // (ds events #5) a throwing send must not abort the fan-out loop
+      client.send(JSON.stringify(frame), (err) => {
+        if (err) client.terminate();
+      });
+    } catch {
+      client.terminate();
+    }
   };
 
   const ensureWatch = (wid: string, st: WidState): void => {
@@ -65,10 +76,14 @@ export function attachEventsHub(
     st.watching = true;
     void workspace
       .watch(".", (e) => {
+        // (ds events #1) seq lives in the outliving map, never resets to 0
+        const seq = (seqs.get(wid) ?? 0) + 1;
+        seqs.set(wid, seq);
+        st.seq = seq;
         const frame: ServerFrame = {
           wid,
           type: "fs",
-          seq: ++st.seq,
+          seq,
           payload: { path: e.filename ?? "", kind: e.kind },
         };
         for (const client of st.sockets) send(client, frame);
@@ -76,13 +91,31 @@ export function attachEventsHub(
       .then((unsub) => {
         st.unsub = unsub;
         st.watching = false;
+        // (ds events #3) fs changes during the subscriber-less gap between the
+        // resync frame and watcher attach never bumped seq — jump the watermark
+        // and re-notify so clients know to re-read instead of trusting continuity
+        const next = (seqs.get(wid) ?? 0) + 1;
+        seqs.set(wid, next);
+        st.seq = next;
+        const resync: ServerFrame = { wid, type: "resync", seq: next };
+        for (const client of st.sockets) send(client, resync);
         // the last client may have left while the watch was still resolving
         releaseIfIdle(wid, st);
       })
       .catch((err: unknown) => {
+        // (ds events #2) watch failure = the client is blind — tell it, and
+        // clean the state regardless of socket count (no leaking st.unsub=null)
         st.watching = false;
         log.error(`[events] watch failed: ${err instanceof Error ? err.message : String(err)}`);
-        if (st.sockets.size === 0) states.delete(wid);
+        for (const client of st.sockets) {
+          try {
+            client.close(1011, "watch failed");
+          } catch {
+            client.terminate();
+          }
+        }
+        st.sockets.clear();
+        states.delete(wid);
       });
   };
 

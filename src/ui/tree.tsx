@@ -32,8 +32,11 @@ async function fetchDir(dirPath: string): Promise<WsFileEntry[]> {
   const token = readAuthToken();
   const res = await fetch(`/api/ws/files?path=${encodeURIComponent(dirPath)}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });  if (!res.ok) throw new Error(`fetchDir failed: ${res.status}`); // DEBUG-LATER: handle 401/404 UI
-  const data = (await res.json()) as { entries: WsFileEntry[] };
+    cache: "no-store", // (ds A2 #8) a cached listing defeats refreshSignal
+  });
+  if (!res.ok) throw new Error(`fetchDir failed: ${res.status}`);
+  const data = (await res.json()) as { entries?: WsFileEntry[] };
+  if (!Array.isArray(data?.entries)) return []; // (ds A2 #8) malformed body guard
   return [...data.entries].sort((a, b) => {
     if (a.kind !== b.kind) return a.kind === "directory" ? -1 : 1;
     return a.name.localeCompare(b.name);
@@ -47,15 +50,31 @@ export function FileTree({
 }: FileTreeProps): JSX.Element {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(["."]));
   const [childrenByDir, setChildrenByDir] = useState<Record<string, WsFileEntry[]>>({});
+  const [errorByDir, setErrorByDir] = useState<Record<string, string>>({});
   const expandedRef = useRef<Set<string>>(expanded);
   expandedRef.current = expanded;
+  const seqByDir = useRef(new Map<string, number>()); // (ds A2 #1) stale-response guard
 
   const loadDir = useCallback(async (dirPath: string): Promise<void> => {
+    const seq = (seqByDir.current.get(dirPath) ?? 0) + 1; // (ds A2 #1)
+    seqByDir.current.set(dirPath, seq);
     try {
       const entries = await fetchDir(dirPath);
+      if (seqByDir.current.get(dirPath) !== seq) return; // superseded — drop
+      setErrorByDir((prev) => {
+        if (!(dirPath in prev)) return prev;
+        const next = { ...prev };
+        delete next[dirPath];
+        return next;
+      });
       setChildrenByDir((prev) => ({ ...prev, [dirPath]: entries }));
-    } catch {
-      // DEBUG-LATER: show per-directory error/retry state
+    } catch (err: unknown) {
+      // (ds A2 #2) surface load failures — a silent catch shows a lying empty tree
+      if (seqByDir.current.get(dirPath) !== seq) return;
+      setErrorByDir((prev) => ({
+        ...prev,
+        [dirPath]: err instanceof Error ? err.message : "load failed",
+      }));
     }
   }, []);
 

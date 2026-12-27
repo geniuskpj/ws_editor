@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception"; // (ds server #2)
 import type { EditorConfig } from "./config";
 import { AppError } from "./shared/errors";
 import { log } from "./shared/log";
@@ -25,8 +26,13 @@ const MIME: Record<string, string> = {
   ".map": "application/json",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".ico": "image/x-icon", // (ds server #5)
+  ".woff2": "font/woff2",
+  ".txt": "text/plain; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
   ".wasm": "application/wasm",
 };
+const MAX_READ_BYTES = 8 * 1024 * 1024; // (ds server #6) /api/ws/file whole-read cap
 
 export interface AppParts {
   app: Hono;
@@ -54,8 +60,23 @@ export function createApp(cfg: EditorConfig): AppParts {
   const app = new Hono();
 
   app.onError((err, c) => {
+    // (ds server #2) Hono's HTTPException (bodyLimit etc.) must pass through
+    if (err instanceof HTTPException) return err.getResponse();
     if (err instanceof AppError) {
-      return Response.json({ error: err.code, message: err.message }, { status: err.status });
+      // (ds server #1) 5xx messages may carry fs error strings with absolute
+      // paths — never echo internals to the client
+      return Response.json(
+        { error: err.code, message: err.status < 500 ? err.message : "internal error" },
+        { status: err.status },
+      );
+    }
+    // (ds server #3) map raw fs errors so ENOENT/EACCES are not blanket 500s
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT") {
+      return Response.json({ error: "not_found", message: "path not found" }, { status: 404 });
+    }
+    if (code === "EACCES" || code === "EPERM") {
+      return Response.json({ error: "forbidden", message: "path not accessible" }, { status: 403 });
     }
     log.error(`[server] ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
     return Response.json({ error: "internal", message: "internal error" }, { status: 500 });
@@ -78,8 +99,13 @@ export function createApp(cfg: EditorConfig): AppParts {
   app.get("/api/ws/file", async (c) => {
     const rel = c.req.query("path") ?? "";
     if (rel === "") throw AppError.badRequest("path required");
-    const bytes = await workspace.read(rel);
+    // (ds server #6) stat FIRST: one source of truth for size/mtime (no
+    // read-then-stat TOCTOU) + a size cap before slurping into memory
     const st = await workspace.stat(rel);
+    if (st.size > MAX_READ_BYTES) {
+      throw new AppError(413, "too_large", "file too large for the editor");
+    }
+    const bytes = await workspace.read(rel);
     return c.json({
       wid: LOCAL_WID,
       path: rel,
@@ -93,7 +119,8 @@ export function createApp(cfg: EditorConfig): AppParts {
     const body = await jsonBody(c);
     const rel = str(body, "path");
     if (typeof body.text !== "string") throw AppError.badRequest('"text" must be a string');
-    const base = typeof body.base === "number" ? body.base : undefined;
+    // (ds server #7) NaN/Infinity pass typeof-number — reject non-finite base
+    const base = typeof body.base === "number" && Number.isFinite(body.base) ? body.base : undefined;
     const st = await workspace.write(rel, new TextEncoder().encode(body.text), base);
     return c.json({ saved: true, path: rel, size: st.size, mtimeMs: st.mtimeMs });
   });
@@ -134,16 +161,28 @@ export function createApp(cfg: EditorConfig): AppParts {
   const mimeFor = (p: string): string => MIME[path.extname(p).toLowerCase()] ?? "application/octet-stream";
 
   const serveStatic = async (urlPath: string): Promise<Response | null> => {
-    const clean = urlPath.replace(/\\/g, "/").replace(/^\/+/, "");
-    if (clean.includes("..")) return null;
+    // (ds server #4) decode percent-encoded segments (%20 was unfindable; the
+    // substring ".." check also rejected legit names like a..b.js). Normalize
+    // and rely on segment-based traversal blocking + resolve containment.
+    let clean: string;
+    try {
+      clean = decodeURIComponent(urlPath).replace(/\\/g, "/").replace(/^\/+/, "");
+    } catch {
+      return null; // malformed encoding → caller 404s
+    }
     const relFile = clean === "" ? "index.html" : clean;
+    if (path.posix.normalize(relFile).split("/").includes("..")) return null;
     if (diskRoot !== null && diskExists) {
       const full = path.resolve(diskRoot, relFile);
       if (full === diskRoot || full.startsWith(diskRoot + path.sep)) {
         try {
           const data = await readFile(full);
           return new Response(new Uint8Array(data), {
-            headers: { "content-type": mimeFor(relFile), "cache-control": "no-store" },
+            headers: {
+              "content-type": mimeFor(relFile),
+              "cache-control": "no-store",
+              "x-content-type-options": "nosniff", // (ds server #5)
+            },
           });
         } catch {
           /* fall through to embedded */
@@ -154,7 +193,11 @@ export function createApp(cfg: EditorConfig): AppParts {
     if (typeof b64 === "string") {
       const buf = Buffer.from(b64, "base64");
       return new Response(new Uint8Array(buf), {
-        headers: { "content-type": mimeFor(relFile), "cache-control": "no-store" },
+        headers: {
+          "content-type": mimeFor(relFile),
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff", // (ds server #5)
+        },
       });
     }
     return null;
@@ -169,13 +212,15 @@ export function createApp(cfg: EditorConfig): AppParts {
   const staticRoute = (route: string): void => {
     app.get(route, async (c) => {
       const res = await serveStatic(new URL(c.req.url).pathname);
-      return res ?? uiMissing();
+      // (ds server #4) a missing chunk is a 404, not a server failure
+      return res ?? (route.includes("*") ? new Response("not found", { status: 404 }) : uiMissing());
     });
   };
   staticRoute("/");
   staticRoute("/index.html");
   staticRoute("/app.js");
   staticRoute("/styles.css");
+  staticRoute("/favicon.ico"); // (ds server #5) — was a JSON 404 before
   staticRoute("/chunks/*");
   staticRoute("/assets/*");
 

@@ -16,22 +16,48 @@ export interface EditorConfig {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): EditorConfig {
-  const portRaw = env.WSEDIT_PORT ?? "8790";
-  const port = Number(portRaw);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+  // (ds A2 #6) strict parsing: Number("") === 0 silently maps an empty env to
+  // port 0 — require a plain digit string and a real port range
+  const portRaw = (env.WSEDIT_PORT ?? "8790").trim();
+  if (!/^\d+$/.test(portRaw)) {
     throw new AppError(500, "config", `invalid WSEDIT_PORT "${portRaw}"`);
   }
+  const port = Number(portRaw);
+  if (port < 1 || port > 65535) {
+    throw new AppError(500, "config", `WSEDIT_PORT out of range: ${port}`);
+  }
   const host = env.WSEDIT_HOST ?? "127.0.0.1";
-  const workspaceRoot = path.resolve(env.WSEDIT_WORKSPACE ?? process.cwd());
+  // (ds A2 #6) an empty workspace string must not silently fall back to cwd
+  const wsRaw = (env.WSEDIT_WORKSPACE ?? "").trim();
+  if (wsRaw === "" && env.WSEDIT_WORKSPACE !== undefined) {
+    throw new AppError(500, "config", 'WSEDIT_WORKSPACE is empty — set a real path or unset it');
+  }
+  const workspaceRoot = path.resolve(wsRaw === "" ? process.cwd() : wsRaw);
   const packaged = env.WSEDIT_PACKAGED === "1";
   const dev = env.WSEDIT_DEV === "1";
-  const originExtra = (env.WSEDIT_ORIGIN ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter((s) => s !== "");
+  // (ds A2 #7) origin extras: parse as URLs, keep only valid origins, dedupe
+  const seen = new Set<string>();
+  const originExtra: string[] = [];
+  for (const s of (env.WSEDIT_ORIGIN ?? "").split(",")) {
+    const item = s.trim();
+    if (item === "") continue;
+    let origin: string;
+    try {
+      origin = new URL(item).origin;
+    } catch {
+      throw new AppError(500, "config", `invalid WSEDIT_ORIGIN entry "${item}"`);
+    }
+    if (!seen.has(origin)) {
+      seen.add(origin);
+      originExtra.push(origin);
+    }
+  }
 
-  let token = env.WSEDIT_TOKEN ?? "";
+  let token = (env.WSEDIT_TOKEN ?? "").trim(); // (ds A2 #7) trim: " " must not pass
   let tokenGenerated = false;
+  if (token !== "" && token.length < 16) {
+    throw new AppError(500, "config", "WSEDIT_TOKEN too short (min 16 chars)");
+  }
   if (token === "") {
     if (!isLoopbackHost(host)) {
       throw new AppError(500, "config", "WSEDIT_TOKEN is required when WSEDIT_HOST is not loopback");

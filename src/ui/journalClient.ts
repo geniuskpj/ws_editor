@@ -2,6 +2,8 @@ export interface JournalClientOpts {
   wid: string;
   windowId: string;
   token: () => string;
+  /** surfaces 409 mtime conflicts from journal PUTs (ds batchA #1) */
+  onConflict?: (path: string, status: number) => void;
 }
 
 export interface JournalEntryLite {
@@ -94,9 +96,11 @@ export async function listEntries(): Promise<JournalEntryLite[]> {
   const url = `/api/journal/entries?wid=${encodeURIComponent(c.wid)}&windowId=${encodeURIComponent(c.windowId)}`;  const res = await fetch(url, {
     headers: { Authorization: `Bearer ${c.token()}` },
   });
-  if (!res.ok) throw new Error(`listEntries failed: ${res.status}`); // DEBUG-LATER: structured error handling
-  const data = (await res.json()) as { entries: RawJournalEntry[] };
-  return data.entries.map((e) => ({
+  if (!res.ok) throw new Error(`listEntries failed: ${res.status}`);
+  const data = (await res.json()) as { entries?: RawJournalEntry[] };
+  // (ds batchA #10) defensive: a malformed body must not become a TypeError
+  const entries = Array.isArray(data?.entries) ? data.entries : [];
+  return entries.map((e) => ({
     path: e.path,
     text: e.text,
     mtimeBase: e.base.mtimeMs,
@@ -111,6 +115,7 @@ export async function remove(path: string, rev: number): Promise<void> {
   const st = states.get(path);
   if (st) {
     if (st.timer !== undefined) clearTimeout(st.timer);
+    st.queued = undefined; // ds batchA #4: stale drainPath must not re-drain
     states.delete(path);
   }
   const url =
@@ -144,8 +149,12 @@ export function scheduleJournal(
   }
 
   // Identical-text no-op against queued, in-flight, or last-acked snapshot
+  // (ds batchA #8: preserve the newest onAck even when text is identical)
   if (st.queued) {
-    if (st.queued.text === text) return;
+    if (st.queued.text === text) {
+      st.queued.onAck = onAck ?? st.queued.onAck;
+      return;
+    }
   } else if (st.inFlight) {
     if (st.inFlightText === text) return;
   } else if (st.lastAckedText === text) {
@@ -187,8 +196,9 @@ async function drainPath(path: string): Promise<void> {
   st.inFlight = true;
   st.inFlightText = payload.text;
 
+  let settled = false;
   try {
-    const res = await fetch(putUrl(payload.tab.wid, c.windowId), {
+    let res = await fetch(putUrl(payload.tab.wid, c.windowId), {
       method: "PUT",
       headers: {
         Authorization: `Bearer ${c.token()}`,
@@ -196,33 +206,74 @@ async function drainPath(path: string): Promise<void> {
       },
       body: payload.text,
     });
-    if (res.status === 200) {
-      st.lastAckedText = payload.text;
-      payload.onAck?.();
+    // (ds batchA #6) token may have been refreshed since enqueue — one retry on 401
+    if (res.status === 401) {
+      res = await fetch(putUrl(payload.tab.wid, c.windowId), {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${c.token()}`,
+          "x-wsed-meta": buildMetaHeader(payload.tab),
+        },
+        body: payload.text,
+      });
     }
-    // DEBUG-LATER: retry/backoff on 5xx or network failure
+    if (res.ok) {
+      st.lastAckedText = payload.text; // (ds batchA #10) res.ok, not === 200
+      payload.onAck?.();
+      settled = true;
+    } else {
+      // (ds batchA #1) conflict must surface, transient loss must not happen
+      if (res.status === 409) c.onConflict?.(payload.tab.path, res.status);
+    }
   } catch {
-    // DEBUG-LATER: preserve payload or surface transient error
+    // (ds batchA #1) network failure — payload requeued below
   } finally {
-    st.inFlight = false;    st.inFlightText = undefined;
-    if (st.queued) {
-      // DEBUG-LATER: optionally re-apply debounce instead of immediate drain
-      void drainPath(path);
+    st.inFlight = false;
+    st.inFlightText = undefined;
+    // (ds batchA #4) the map entry may have been remove()d while in flight —
+    // a stale state object must not resurrect ops or re-drain
+    if (states.get(path) !== st) return;
+    // `as` defeats CFA narrowing from the pre-try `st.queued = undefined`
+    const queued = st.queued as PendingPayload | undefined;
+    if (!settled && queued === undefined) {
+      // (ds batchA #1/#7) restore the payload and retry with debounce backoff
+      st.queued = payload;
+      if (st.firstDirtyMs === undefined) st.firstDirtyMs = Date.now();
+      st.timer = window.setTimeout(() => {
+        void drainPath(path);
+      }, debounceMsForSize(payload.bytes));
+    } else if (queued !== undefined) {
+      // (ds batchA #7) queued during flight — debounce, not an immediate drain
+      st.timer = window.setTimeout(() => {
+        void drainPath(path);
+      }, debounceMsForSize(queued.bytes));
     }
   }
 }export function flushPending(): void {
   if (!cfg) return;
   const c = cfg;
 
-  for (const [, st] of states) {
-    if (st.timer !== undefined) {
-      clearTimeout(st.timer);      st.timer = undefined;
-    }
+  for (const [path, st] of states) {
     const payload = st.queued;
     if (!payload) continue;
-    if (payload.bytes > KEEPALIVE_MAX_BYTES) continue;
+    if (st.inFlight) continue; // (ds batchA #3) an in-flight PUT must not race the flush PUT
+    if (payload.bytes > KEEPALIVE_MAX_BYTES) {
+      // (ds batchA #2) too big for keepalive — RE-ARM the timer so the op is
+      // not stranded forever when the page survives (pagehide often does)
+      if (st.timer === undefined) {
+        st.timer = window.setTimeout(() => {
+          void drainPath(path);
+        }, debounceMsForSize(payload.bytes));
+      }
+      continue;
+    }
     if (payload.text === st.lastAckedText) continue;
 
+    // clear the timer only now — the flush send is actually happening
+    if (st.timer !== undefined) {
+      clearTimeout(st.timer);
+      st.timer = undefined;
+    }
     st.queued = undefined;
     st.firstDirtyMs = undefined;
 
@@ -237,7 +288,8 @@ async function drainPath(path: string): Promise<void> {
         body: payload.text,
       });
     } catch {
-      // DEBUG-LATER: ignore unload fetch errors
+      // (ds batchA #2) unload fetch failed — restore for the next drain
+      st.queued = payload;
     }
   }
 }
