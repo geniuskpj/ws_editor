@@ -48,8 +48,10 @@ retry policies, refusal recipe). Rule reminders kept here:
 - Coding-backend constraint (FINAL, 15+ tests): project mode ALWAYS runs the file-block parser → prose reviews get dropped. Reviews must use ask.php inline. Code production (auto + FILE blocks) works. See ws/hanchat_ui_test/STATUS.md for the full model matrix + pipeline analysis.
 - M1 review program COMPLETE through commit `M1(11)`: journal.ts 4 rounds (ds/glm/neon/astra — 26 findings), journalClient/tree/watch/config/server/events (ds — 34), App.tsx (ds P1 + helium P2 — 14), helium verify (6), neon 3-turn session rerun (5, MEMORY-OK, caught 5xx-misclassification + restore-clobber). ALL applied; 34/34 green, budgets PASS; deferred items in development.md ledger. Harness consolidated: hanchat-neon-history-harness.mjs --file/--split-marker (generic 3-turn mode).
 - Neon standard-format sessions over the remaining P1/P2 files (commits M1(15)-(17), harness generic mode --bg/--codeN/--qN/--dry): server.ts (3T — HTTPException 5xx redact, fs errno map, serveStatic realpath symlink containment, error-response headers), events.ts+routes.ts (2T gap-targeted — 30s ping/pong dead-peer heartbeat, chunked-PUT stream cap, meta bounds, DELETE rev>=1, path cap), buffer-logic/tree/watch/config (2T — NaN eviction hardening, errorByDir rendered, toggleDir updater side-effect, watch #disposed, origin scheme requirement, port 0, host trim). ALL applied; 34/34 green.
+- User smoke round (commits M1(18)-(24)): tree rename/delete wired (✎/× inline, onMutated retargets/closes affected tabs), session connect dialog + 3-zone header, recovery collapsed summary, REMOTE STOP (POST /api/server/shutdown token-gated + ⏻ two-step UI button + injectable onShutdown hook), stale-UI class fixed (dev.mjs regenerates embedded assets, per-request diskExists, module-relative diskRoot, build stamp in the session dialog). CDP-verified: served app.js carries fixes, styles.css was the last missing piece (build never copied it — `body{}` placeholder since M0).
+- THE e.facet bug chain: buffers #applyToView passed a plain object to setState → fixed via injected makeViewState → EditorState.update() returns a TRANSACTION (tr.state is the EditorState) — first fix returned the transaction and re-threw. Runtime-verified with the installed CM6.
 - planm1.md §7 DoD checked off (2026-12-27): TWO gaps remain before PR — (1) tree rename/delete UI actions missing (server PATCH/DELETE routes exist; tree.tsx wires open/refresh only), (2) manual kill-browser recovery smoke NOT run. One intentional divergence annotated: Overwrite re-stats disk mtime and sends it as base (supersedes plan's "Overwrite sends no base").
-- Remaining M1: tree rename/delete wiring → dev-server smoke (open/edit/save/journal round-trip + kill-recovery, documented here) → PR `m1-journal-sessions` → main (body = planm1 §1 + §7 + measurements).
+- Remaining M1: user bug report pending → PR `m1-journal-sessions` → main (body = planm1 §1 + §7 + measurements). Next milestone: M2 terminal dock (plan via astra).
 - hanchat.ts edits pending NEXT pi restart: workspace-root path resolution, 45s idle guard + 180s timeout, model_info capture, CODE_DEFAULT_MODEL glm-5.3 + fallback chain (deepseek-v4.1-flash → gpt-6.2-sol → gpt-6.3-astra).
 
 (coding-backend recipe + model matrix moved to ws/hanchat_ui_test/STATUS.md)
@@ -68,8 +70,8 @@ retry policies, refusal recipe). Rule reminders kept here:
 
 ## Next steps
 
-1. **Finish M1** (branch `m1-journal-sessions`): tree rename/delete wiring (planm1 §7 gap) → USER manual UI check + kill-recovery smoke (document here) → PR → squash-merge to `main`.
-2. **M2** per plan: terminal dock (branch `m2-terminal-dock`) — wire pi-web-ui terminal tiers (script.exe PTY → ConPTY → pipes) into `src/terminal/local.ts` stub.
+1. **Finish M1**: await user bug report → fix → PR `m1-journal-sessions` → squash-merge to `main`.
+2. **M2** per plan: terminal dock (branch `m2-terminal-dock`) — planm2 via astra, then wire pi-web-ui terminal tiers (script.exe PTY → ConPTY → pipes) into `src/terminal/local.ts` stub.
 3. Spike when ssh2 + sshd target available; Bun compile when bun installed.
 4. Keep PROGRESS.md updated after every session (it is the agent's memory); update planm1 §7 checkboxes as items close.
 
