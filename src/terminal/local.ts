@@ -1,6 +1,12 @@
-/** Local terminal capability stub (M0). The real hub lands in M2 using the
- *  pi-web-ui bridge tiers: MSYS2 script.exe PTY -> conhost ConPTY -> pipes
- *  (no node-pty, no native builds), ring-buffer replay, 30ms flush. */
+/** Local terminal hub (planm2.md commit 2): sessions run bash through the
+ *  PROVEN bridge from probe.ts (script.exe msys pty, or conhost --headless
+ *  ConPTY). Zero native builds; spawn/taskkill are injectable so node:test
+ *  covers the lifecycle with fake processes.
+ *  Session model (planm2 D3): ring-buffer replay (256 KiB), 30 ms output
+ *  coalescing (16 KiB early flush), kill tree via taskkill /T /F with a 5 s
+ *  bounded wait, idempotent close/dispose, reset = kill + respawn same id. */
+import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import path from "node:path";
 import { AppError } from "../shared/errors";
 import type {
   TerminalCapabilities,
@@ -9,27 +15,265 @@ import type {
   TerminalSession,
   TerminalSessionOptions,
 } from "./types";
+import { pickBridge, type Bridge } from "./probe";
+
+const RING_CAP_BYTES = 256 * 1024;
+const FLUSH_MS = 30;
+const FLUSH_EARLY_BYTES = 16 * 1024;
+const KILL_WAIT_MS = 5_000;
+
+export interface LocalTerminalOpts {
+  /** PROVEN bridge from pickBridge() — never assumed. */
+  bridge: Bridge;
+  /** bash.exe that the bridge spawns. */
+  bashPath: string;
+  workspaceRoot: string;
+  /** injectable for tests (default: node child_process.spawn). */
+  spawnImpl?: (exe: string, args: string[], opts: { windowsHide: boolean; cwd: string }) => ChildProcessWithoutNullStreams;
+  /** injectable for tests (default: taskkill /PID <pid> /T /F from System32). */
+  taskkillImpl?: (pid: number) => void;
+}
+
+/** Byte ring with whole-chunk eviction (planm2 wire spec: 256 KiB/session). */
+export class ByteRing {
+  #chunks: Buffer[] = [];
+  #total = 0;
+  constructor(private readonly cap: number = RING_CAP_BYTES) {}
+  push(buf: Buffer): void {
+    this.#chunks.push(buf);
+    this.#total += buf.length;
+    while (this.#total > this.cap && this.#chunks.length > 1) {
+      const first = this.#chunks[0] as Buffer;
+      this.#total -= first.length;
+      this.#chunks.shift();
+    }
+  }
+  toString(): string {
+    return Buffer.concat(this.#chunks).toString("utf8");
+  }
+  get bytes(): number {
+    return this.#total;
+  }
+}
+
+function taskkillTree(pid: number): void {
+  // absolute System32 path — never PATH-searched (pi-web-ui prior art)
+  const sysroot = process.env.SystemRoot ?? "C:\\Windows";
+  try {
+    nodeSpawn(path.join(sysroot, "System32", "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], {
+      windowsHide: true,
+      stdio: "ignore",
+    });
+  } catch {
+    /* best-effort tree cleanup (planm2 D1) */
+  }
+}
+
+class LocalSession implements TerminalSession {
+  readonly id: string;
+  readonly info: TerminalInfo; // replaced wholesale on state change (reassigned, not mutated)
+  #child: ChildProcessWithoutNullStreams;
+  #opts: LocalTerminalOpts;
+  #spawnOpts: TerminalSessionOptions;
+  #ring = new ByteRing();
+  #dataSubs = new Set<(chunk: string) => void>();
+  #stateSubs = new Set<(s: TerminalInfo["state"], note?: string) => void>();
+  #pending = "";
+  #pendingBytes = 0;
+  #flushTimer: NodeJS.Timeout | null = null;
+  #closed = false;
+  #exitWait: Promise<void>;
+
+  constructor(
+    id: string,
+    child: ChildProcessWithoutNullStreams,
+    opts: LocalTerminalOpts,
+    spawnOpts: TerminalSessionOptions,
+  ) {
+    this.id = id;
+    this.info = { id, state: "opening", backend: "local" };
+    this.#child = child;
+    this.#opts = opts;
+    this.#spawnOpts = spawnOpts;
+    this.#exitWait = new Promise<void>((resolve) => {
+      child.on("exit", () => resolve());
+    });
+
+    child.stdout.on("data", (chunk: Buffer) => this.#onOutput(chunk));
+    child.stderr.on("data", (chunk: Buffer) => this.#onOutput(chunk));
+    child.on("error", (err: Error) => this.#setState("failed", err.message));
+    child.on("exit", (code) => {
+      this.#flush();
+      this.#setState("closed", `exit code ${code ?? "null"}`);
+    });
+    this.#setState("ready");
+  }
+
+  write(data: string): void {
+    if (this.#closed || this.info.state === "closed") return;
+    this.#child.stdin.write(data, "utf8");
+  }
+
+  resize(cols: number, rows: number): void {
+    // (planm2 D1 caveat) script(1)/ConPTY tiers expose no TIOCSWINSZ handle to
+    // the server — resize re-applies stty through the shell input line
+    if (this.#closed || this.info.state === "closed") return;
+    this.write(`stty cols ${Math.max(2, Math.floor(cols))} rows ${Math.max(1, Math.floor(rows))}\n`);
+  }
+
+  onData(cb: (chunk: string) => void): () => void {
+    this.#dataSubs.add(cb);
+    return () => this.#dataSubs.delete(cb);
+  }
+
+  onState(cb: (s: TerminalInfo["state"], note?: string) => void): () => void {
+    this.#stateSubs.add(cb);
+    return () => this.#stateSubs.delete(cb);
+  }
+
+  replay(): string {
+    return this.#ring.toString();
+  }
+
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#setState("closed", "close requested");
+    const pid = this.#child.pid;
+    if (pid !== undefined) {
+      this.#opts.taskkillImpl?.(pid) ?? taskkillTree(pid);
+    } else {
+      this.#child.kill();
+    }
+    // bounded wait for the process tree to die (planm2 D1: 5 s)
+    await Promise.race([this.#exitWait, new Promise((r) => setTimeout(r, KILL_WAIT_MS))]);
+    this.#cleanup();
+  }
+
+  #cleanup(): void {
+    if (this.#flushTimer !== null) {
+      clearTimeout(this.#flushTimer);
+      this.#flushTimer = null;
+    }
+    this.#pending = "";
+    this.#pendingBytes = 0;
+  }
+
+  #onOutput(chunk: Buffer): void {
+    if (this.#closed) return;
+    this.#ring.push(chunk);
+    this.#pending += chunk.toString("utf8");
+    this.#pendingBytes += chunk.length;
+    if (this.#pendingBytes >= FLUSH_EARLY_BYTES) {
+      this.#flush();
+      return;
+    }
+    if (this.#flushTimer === null) {
+      this.#flushTimer = setTimeout(() => this.#flush(), FLUSH_MS);
+    }
+  }
+
+  #flush(): void {
+    if (this.#flushTimer !== null) {
+      clearTimeout(this.#flushTimer);
+      this.#flushTimer = null;
+    }
+    if (this.#pending === "" || this.#dataSubs.size === 0) {
+      this.#pending = "";
+      this.#pendingBytes = 0;
+      return;
+    }
+    const out = this.#pending;
+    this.#pending = "";
+    this.#pendingBytes = 0;
+    for (const cb of this.#dataSubs) cb(out);
+  }
+
+  #setState(state: TerminalInfo["state"], note?: string): void {
+    (this as { info: TerminalInfo }).info = { ...this.info, state };
+    for (const cb of this.#stateSubs) cb(state, note);
+  }
+}
 
 export class LocalTerminal implements TerminalHub {
+  #opts: LocalTerminalOpts;
+  #sessions = new Map<string, LocalSession>();
+  #lastOpts = new Map<string, TerminalSessionOptions>();
+  #seq = 0;
+  #disposed = false;
+
+  constructor(opts: LocalTerminalOpts) {
+    this.#opts = opts;
+  }
+
   capabilities(): TerminalCapabilities {
-    return { interactive: false, resize: false, replay: false };
+    return { interactive: true, resize: true, replay: true };
   }
 
   sessions(): readonly TerminalInfo[] {
-    return [];
+    return [...this.#sessions.values()].map((s) => s.info);
   }
 
-  async open(_opts: TerminalSessionOptions): Promise<TerminalSession> {
-    throw AppError.notImplemented("local terminal lands in M2 (plan.md milestones)");
+  async open(opts: TerminalSessionOptions): Promise<TerminalSession> {
+    if (this.#disposed) throw AppError.notImplemented("terminal hub disposed");
+    const id = `term-${++this.#seq}`;
+    return this.#spawnSession(id, opts);
   }
 
-  async reset(_id: string): Promise<void> {
-    throw AppError.notImplemented("M2");
+  async reset(id: string): Promise<void> {
+    // (planm2 D3) kill + respawn, SAME id — the dock keeps its tab
+    const last = this.#lastOpts.get(id);
+    if (last === undefined) throw AppError.notFound(`no terminal session ${id}`);
+    const existing = this.#sessions.get(id);
+    if (existing !== undefined) await existing.close();
+    this.#sessions.delete(id);
+    await this.#spawnSession(id, last);
   }
 
-  async close(_id: string): Promise<void> {
-    throw AppError.notImplemented("M2");
+  async close(id: string): Promise<void> {
+    const session = this.#sessions.get(id);
+    if (session === undefined) return; // idempotent (planm2 D3)
+    await session.close();
+    this.#sessions.delete(id);
   }
 
-  async dispose(): Promise<void> {}
+  async dispose(): Promise<void> {
+    this.#disposed = true;
+    await Promise.all([...this.#sessions.values()].map((s) => s.close()));
+    this.#sessions.clear();
+  }
+
+  async #spawnSession(id: string, opts: TerminalSessionOptions): Promise<LocalSession> {
+    this.#lastOpts.set(id, opts);
+    const { bridge, bashPath, workspaceRoot } = this.#opts;
+    const spawnImpl = this.#opts.spawnImpl ?? nodeSpawn;
+    let child: ChildProcessWithoutNullStreams;
+    if (bridge.kind === "script") {
+      // (planm2 D1) script.exe wraps bash in a real msys pty; POSIX-style path
+      const posix = bashPath.replace(/\\/g, "/").replace(/^([A-Za-z]):/, (_m, d) => `/${d.toLowerCase()}`);
+      child = spawnImpl(
+        bridge.exe,
+        ["-q", "-f", "-c", `"${posix}" -i -c "cd \\"${workspaceRoot.replace(/\\/g, "/")}\\"; exec bash"`, "/dev/null"],
+        { windowsHide: true, cwd: workspaceRoot },
+      );
+    } else {
+      child = spawnImpl(
+        bridge.exe,
+        [
+          "--headless",
+          "--headless",
+          "--width",
+          String(Math.max(2, opts.cols)),
+          "--height",
+          String(Math.max(1, opts.rows)),
+          bashPath,
+          "-i",
+        ],
+        { windowsHide: true, cwd: workspaceRoot },
+      );
+    }
+    const session = new LocalSession(id, child, this.#opts, opts);
+    this.#sessions.set(id, session);
+    return session;
+  }
 }
