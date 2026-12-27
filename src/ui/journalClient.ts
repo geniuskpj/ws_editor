@@ -151,15 +151,20 @@ export function scheduleJournal(
   }
 
   // Identical-text no-op against queued, in-flight, or last-acked snapshot
-  // (ds batchA #8: preserve the newest onAck even when text is identical)
+  // (ds batchA #8 + neon-rerun: preserve onAck AND fire it on already-durable
+  // text — a dropped ack hangs callers awaiting persistence)
   if (st.queued) {
     if (st.queued.text === text) {
       st.queued.onAck = onAck ?? st.queued.onAck;
       return;
     }
   } else if (st.inFlight) {
-    if (st.inFlightText === text) return;
+    if (st.inFlightText === text) {
+      onAck?.(); // same text is on the wire — its failure requeues anyway
+      return;
+    }
   } else if (st.lastAckedText === text) {
+    onAck?.(); // already persisted in the journal
     return;
   }
 
@@ -227,9 +232,9 @@ async function drainPath(path: string): Promise<void> {
       payload.onAck?.();
       settled = true;
       st.attempts = 0;
-    } else if (res.status === 409 || (res.status >= 400 && res.status !== 408 && res.status !== 429)) {
-      // (helium V1) permanent 4xx: surface ONCE — requeueing would retry the
-      // same stale payload forever and spam onConflict
+    } else if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+      // (neon-rerun FIX) permanent 4xx ONLY — the previous `>= 400` condition
+      // swallowed ALL 5xx into this branch and silently dropped unsaved text
       if (res.status === 409) c.onConflict?.(payload.tab.path, res.status);
       settled = true;
     }
@@ -301,14 +306,15 @@ async function drainPath(path: string): Promise<void> {
     st.inFlightText = payload.text;
 
     const restore = (): void => {
-      // (helium V2) a restored payload MUST carry a timer or it strands forever
+      // (helium V2 + neon-rerun) a restored payload MUST carry a timer, and it
+      // must NEVER clobber a NEWER queued payload (v2 was lost to stale v1)
       if (states.get(path) !== st) return;
-      st.queued = payload;
+      if (st.queued === undefined) st.queued = payload;
       if (st.firstDirtyMs === undefined) st.firstDirtyMs = Date.now();
       if (st.timer === undefined) {
         st.timer = window.setTimeout(() => {
           void drainPath(path);
-        }, debounceMsForSize(payload.bytes));
+        }, debounceMsForSize((st.queued ?? payload).bytes));
       }
     };
     try {
@@ -328,6 +334,13 @@ async function drainPath(path: string): Promise<void> {
           if (res.ok) {
             st.lastAckedText = payload.text;
             payload.onAck?.();
+            // (neon-rerun) an edit queued during the keepalive PUT needs a
+            // drain timer — acking alone strands it until the next edit
+            if (st.queued !== undefined && st.timer === undefined) {
+              st.timer = window.setTimeout(() => {
+                void drainPath(path);
+              }, debounceMsForSize(st.queued.bytes));
+            }
           } else {
             restore(); // non-ok on a surviving page — retry via the queue
           }
