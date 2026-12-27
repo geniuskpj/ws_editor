@@ -254,6 +254,9 @@ async function drainPath(path: string): Promise<void> {
       // debounce backoff — capped, so a dead server cannot retry forever
       st.attempts += 1;
       if (st.attempts > 5) {
+        // (helium generic-harness) reset so the NEXT user edit starts a fresh
+        // retry budget — otherwise the path is locked out forever
+        st.attempts = 0;
         c.onConflict?.(payload.tab.path, 0); // 0 = gave up (transport)
         return;
       }
