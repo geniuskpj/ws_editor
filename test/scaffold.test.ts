@@ -94,12 +94,13 @@ test("scaffold smoke SC-01..08", async (t) => {
   });
   assert.equal(jdel.status, 200);
   assert.equal((await jdel.json() as { removed: boolean }).removed, true);
-  // rev mismatch after removal -> 409
+  // idempotent re-delete after removal -> 200 (glm G7: intent already recorded)
   const jdel2 = await fetch(`${base}/api/journal/entry?wid=local&windowId=win-test&path=jr.txt&rev=1`, {
     ...auth,
     method: "DELETE",
   });
-  assert.equal(jdel2.status, 409);
+  assert.equal(jdel2.status, 200);
+  assert.equal((await jdel2.json() as { removed: boolean }).removed, true);
 
   // SC-08 embedded UI in packaged mode
   assets["/index.html"] = Buffer.from("<html>wsedit-embedded</html>").toString("base64");

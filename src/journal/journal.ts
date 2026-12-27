@@ -38,6 +38,8 @@ const DEFAULT_MAX_TOTAL_BYTES = 200 * 1024 * 1024;
 const ORPHAN_TMP_MAX_AGE_MS = 60 * 60 * 1000;
 const PRUNE_RECENT_PROTECT_MS = 10 * 60 * 1000; // never prune entries touched in the last 10 min (first pass)
 const SAFE_WINDOW_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const REV_JUMP_CAP = 4096; // glm G5: a runaway client rev must not lock the key forever
+const CLOCK_SKEW_MS = 5 * 60 * 1000; // glm S3: future timestamps beyond this are corrupt
 
 function errorCode(err: unknown): string | undefined {
   if (typeof err === "object" && err !== null && "code" in err) {
@@ -57,6 +59,11 @@ function isJournalEntry(value: unknown): value is JournalEntry {
   const key = value["key"];
   const base = value["base"];
   if (!isRecord(key) || !isRecord(base)) return false;
+  // glm S3: finite-but-wild timestamps (year 3000 / negative) distort prune order
+  const now = Date.now();
+  const updatedAt = value["updatedAt"];
+  if (typeof updatedAt === "number" && (updatedAt < 0 || updatedAt > now + CLOCK_SKEW_MS)) return false;
+  if (typeof base["mtimeMs"] === "number" && (base["mtimeMs"] < 0 || base["mtimeMs"] > now + CLOCK_SKEW_MS)) return false;
   return (
     typeof key["wid"] === "string" &&
     typeof key["windowId"] === "string" &&
@@ -135,7 +142,7 @@ export class JournalStore {
     }
   }
 
-  private async readRevFromFile(filePath: string): Promise<{ exists: boolean; rev: number }> {
+  private async readRevFromFile(filePath: string): Promise<{ exists: boolean; rev: number; corrupt?: boolean }> {
     let raw: string;
     try {
       raw = await fs.readFile(filePath, "utf8");
@@ -147,10 +154,22 @@ export class JournalStore {
       const parsed: unknown = JSON.parse(raw);
       if (isJournalEntry(parsed)) return { exists: true, rev: parsed.rev };
       log.warn(`[journal] invalid schema at ${filePath}`);
-      return { exists: true, rev: 0 };
+      return { exists: true, rev: 0, corrupt: true }; // glm S2: callers must not trust rev 0
     } catch (err: unknown) {
       log.warn(`[journal] corrupt JSON at ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
-      return { exists: true, rev: 0 };
+      return { exists: true, rev: 0, corrupt: true };
+    }
+  }
+
+  /** Preserve unreadable content before it is overwritten/unlinked. MUST be
+   *  called under the file's key lock (glm G1/S2). Falls back to a timestamped
+   *  name when the plain .corrupt target already exists (glm G9). */
+  private async preserveCorrupt(filePath: string): Promise<void> {
+    const renamed = await fs
+      .rename(filePath, `${filePath}.corrupt`)
+      .then(() => true, () => false);
+    if (!renamed) {
+      await fs.rename(filePath, `${filePath}.corrupt-${Date.now().toString(36)}`).catch(() => {});
     }
   }
 
@@ -216,12 +235,26 @@ export class JournalStore {
   async put(entry: JournalEntry): Promise<{ accepted: boolean; rev: number }> {
     const filePath = this.keyFile(entry.key);
     return this.withKeyLock(filePath, async () => {
-      const existingRev = await this.currentRev(entry.key, filePath);
+      const existing = await this.readRevFromFile(filePath);
+      if (existing.corrupt) {
+        // glm S2: never overwrite unreadable content silently — preserve it
+        await this.preserveCorrupt(filePath);
+      }
+      const existingRev = Math.max(existing.exists ? existing.rev : 0, this.tombstones.get(this.keyHash(entry.key)) ?? 0);
       if (!Number.isInteger(entry.rev) || entry.rev <= existingRev) {
+        return { accepted: false, rev: existingRev };
+      }
+      if (entry.rev > existingRev + REV_JUMP_CAP) {
+        // glm G5: a runaway/garbage rev would otherwise lock the key forever
+        log.warn(`[journal] rev jump ${existingRev} -> ${entry.rev} rejected (cap ${REV_JUMP_CAP})`);
         return { accepted: false, rev: existingRev };
       }
       // path field is derived from the key — no divergence (neon NIT)
       const normalized: JournalEntry = { ...entry, path: entry.key.path };
+      // glm G6: runtime validation at the store boundary — reject garbage early
+      if (!isJournalEntry(normalized)) {
+        return { accepted: false, rev: existingRev };
+      }
       await this.atomicWriteJson(filePath, JSON.stringify(normalized));
       // ds R1-3: a durable file at a higher rev makes the tombstone redundant
       this.tombstones.delete(this.keyHash(entry.key));
@@ -239,28 +272,29 @@ export class JournalStore {
     for (const dirent of dirents) {
       if (!dirent.isFile() || !dirent.name.endsWith(".json")) continue;
       const filePath = join(winDir, dirent.name);
-      let raw: string;
-      try {
-        raw = await fs.readFile(filePath, "utf8");
-      } catch (err: unknown) {
-        if (errorCode(err) === "ENOENT") continue;
-        log.warn(`[journal] read failed ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
-        continue;
-      }
-      try {
-        const parsed: unknown = JSON.parse(raw);
-        if (!isJournalEntry(parsed)) {
-          // ds R1-7: preserve unrecoverable text for manual recovery instead of
-          // silently dropping it — the file is renamed out of the list path
-          log.warn(`[journal] invalid entry, preserving as .corrupt: ${filePath}`);
-          await fs.rename(filePath, `${filePath}.corrupt`).catch(() => {});
-          continue;
+      // glm G1: validate + isolate under the key lock — a queued put() writing
+      // this very file between read and rename must not be renamed away
+      await this.withKeyLock(filePath, async () => {
+        let current: string;
+        try {
+          current = await fs.readFile(filePath, "utf8");
+        } catch {
+          return; // vanished (evicted/renamed concurrently) — nothing to keep
         }
-        entries.push(parsed);
-      } catch (err: unknown) {
-        log.warn(`[journal] corrupt file, preserving as .corrupt ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
-        await fs.rename(filePath, `${filePath}.corrupt`).catch(() => {});
-      }
+        try {
+          const parsed: unknown = JSON.parse(current);
+          if (!isJournalEntry(parsed)) {
+            // ds R1-7: preserve unrecoverable text for manual recovery
+            log.warn(`[journal] invalid entry, preserving as .corrupt: ${filePath}`);
+            await this.preserveCorrupt(filePath);
+            return;
+          }
+          entries.push(parsed);
+        } catch (err: unknown) {
+          log.warn(`[journal] corrupt file, preserving as .corrupt ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
+          await this.preserveCorrupt(filePath);
+        }
+      });
     }
     return entries;
   }
@@ -269,12 +303,22 @@ export class JournalStore {
     const filePath = this.keyFile(key);
     return this.withKeyLock(filePath, async () => {
       const current = await this.readRevFromFile(filePath);
-      if (!current.exists) return false;
+      if (!current.exists) {
+        // glm G7: idempotent — if delete intent was already recorded, say so
+        const tomb = this.tombstones.get(this.keyHash(key)) ?? 0;
+        return tomb >= rev;
+      }
       if (current.rev !== rev) {
-        // ds R1-2: DELETE ahead of the on-disk rev (its PUT still queued) must
-        // still record intent, or the queued PUT resurrects deleted text
-        if (rev > current.rev) this.tombstones.set(this.keyHash(key), rev);
-        return false;
+        if (rev > current.rev) {
+          // ds R1-2 (revised per glm): DELETE ahead of disk — its PUT is still
+          // queued; record intent AND remove the stale file (everything <= rev
+          // is deleted), or the queued PUT resurrects deleted text
+          this.tombstones.set(this.keyHash(key), rev);
+          if (current.corrupt) await this.preserveCorrupt(filePath);
+          else await this.unlinkIgnoreMissing(filePath);
+          return true;
+        }
+        return false; // stale DELETE — never touch newer text
       }
       const removed = await this.unlinkIgnoreMissing(filePath);
       if (removed) this.tombstones.set(this.keyHash(key), rev);
@@ -295,6 +339,8 @@ export class JournalStore {
     const now = Date.now();
     const journalFiles: Array<{ filePath: string; size: number; mtimeMs: number; updatedAt: number }> = [];
     let totalBytes = 0;
+    // glm G8: updatedAt probing reads whole files — only pay for it when the
+    // cap is actually exceeded (the common under-cap case stays stat-only).
 
     const inspectFile = async (filePath: string, name: string): Promise<void> => {
       if (name.includes(".tmp-")) {
@@ -308,7 +354,8 @@ export class JournalStore {
         }
         return;
       }
-      if (!name.endsWith(".json")) return;
+      // glm G2: .corrupt isolates must count toward the cap and stay evictable
+      if (!name.endsWith(".json") && !name.includes(".corrupt")) return;
       let size: number;
       let mtimeMs: number;
       try {
@@ -321,17 +368,20 @@ export class JournalStore {
         }
         return;
       }
-      let updatedAt = mtimeMs;
+      journalFiles.push({ filePath, size, mtimeMs, updatedAt: mtimeMs });
+      totalBytes += size;
+    };
+
+    const probeUpdatedAt = async (filePath: string): Promise<number> => {
       try {
         const parsed: unknown = JSON.parse(await fs.readFile(filePath, "utf8"));
         if (isRecord(parsed) && typeof parsed["updatedAt"] === "number" && Number.isFinite(parsed["updatedAt"])) {
-          updatedAt = parsed["updatedAt"];
+          return parsed["updatedAt"];
         }
       } catch {
-        // corrupt file — fall back to mtime
+        // corrupt/isolated file — fall back to mtime
       }
-      journalFiles.push({ filePath, size, mtimeMs, updatedAt });
-      totalBytes += size;
+      return -1; // sentinel: keep mtime
     };
 
     for (const top of topEntries) {
@@ -348,6 +398,11 @@ export class JournalStore {
     }
     if (totalBytes <= this.maxTotalBytes) return;
 
+    // over cap — now pay for the updatedAt probes (glm G8)
+    for (const item of journalFiles) {
+      const probed = await probeUpdatedAt(item.filePath);
+      if (probed >= 0) item.updatedAt = probed;
+    }
     journalFiles.sort((a, b) => (a.updatedAt !== b.updatedAt ? a.updatedAt - b.updatedAt : a.filePath < b.filePath ? -1 : 1));
     // pass 1: protect recently touched entries (active windows)
     for (const item of journalFiles) {
