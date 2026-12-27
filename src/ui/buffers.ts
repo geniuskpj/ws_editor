@@ -83,7 +83,9 @@ export class BufferManager {
     this.#opts = opts;
   }
 
-  registerView(view: EditorViewLike): void {
+  /** Accepts null so the owner can detach BEFORE destroying the view —
+   *  otherwise unmount/HMR leaves #view pointing at a dead view (ds appP1-1). */
+  registerView(view: EditorViewLike | null): void {
     this.#view = view;
   }
 

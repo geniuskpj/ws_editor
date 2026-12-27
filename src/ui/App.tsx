@@ -219,6 +219,8 @@ export function App() {
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const navSeqRef = useRef(0); // (helium P2-3) monotonic open/select ordering
+  const recoveryBusyRef = useRef<string | null>(null); // (helium P2-6) sync re-entry guard
   const langComp = useRef(new Compartment());
   const suppressEditRef = useRef(false);
   const evictTimerRef = useRef<number | null>(null);
@@ -291,8 +293,11 @@ export function App() {
     buffers.registerView(view);
 
     return () => {
-      view.destroy();
+      // (ds appP1-1 BLOCKER) detach BEFORE destroy — BufferManager is the
+      // tab-state master; a stale #view would let it dispatch into a dead view
       viewRef.current = null;
+      buffers.registerView(null);
+      view.destroy();
     };
   }, []);
 
@@ -301,6 +306,9 @@ export function App() {
     const unsubscribe = store.subscribe((next: StoreState) => {
       setStoreState(next);
     });
+    // (ds appP1-4) re-sync: changes between first render and this effect ran
+    // would otherwise wait for the NEXT store update to appear
+    setStoreState(latestStoreState);
 
     const handleUnload = (): void => {
       void flushPending();
@@ -320,25 +328,25 @@ export function App() {
     };
   }, []);
 
-  // Step 4 & 5: boot sequence — refresh journal client token, fetch journal entries, compute drift via /api/ws/stat.
+  // Step 4 & 5: boot sequence — fetch journal entries, compute drift via /api/ws/stat.
   useEffect(() => {
     let cancelled = false;
-    initJournalClient({
-      wid: DEFAULT_WID,
-      windowId,
-      token: () => loadState().token ?? "",
-    });
+    // (ds appP1-2) initJournalClient REMOVED here — the module-scope bootstrap
+    // already configured the identical token getter; re-init risks queue loss
 
     const boot = async (): Promise<void> => {
       try {
         const entries = (await listEntries()) as JournalRecord[];
         if (cancelled) return;
-
-        const nextRecovery: RecoveryEntry[] = [];
+        // (ds appP1-3) phase 1: register ALL journal metadata BEFORE the drift
+        // loop — an early openFileAtPath must not miss the base mtime/rev
         for (const entry of entries) {
           journalMapRef.current.set(entry.path, entry);
           journalRevsRef.current.set(entry.path, entry.rev);
+        }
 
+        const nextRecovery: RecoveryEntry[] = [];
+        for (const entry of entries) {
           let drift = false;
           try {
             const statRes = await authFetch(
@@ -399,14 +407,26 @@ export function App() {
       if (trimmed === "") return { text: "", mtimeMs: 0, size: 0 };
 
       const wid = latestStoreState.activeWid;
+      const seq = ++navSeqRef.current; // (helium P2-3) navigation ordering token
       debugMark("open:start");
       setStatus(forceReload ? `reloading ${trimmed}…` : `opening ${trimmed}…`);
 
       try {
+        let prevText: string | null = null;
         if (forceReload) {
+          // (helium P2-4) capture the text so a FAILED reload does not wipe the
+          // user's buffer irrecoverably
+          prevText = buffers.text(wid, trimmed);
           buffers.close(wid, trimmed);
         }
-        await buffers.open(wid, trimmed);
+        try {
+          await buffers.open(wid, trimmed);
+        } catch (err) {
+          if (forceReload && prevText !== null) {
+            buffers.markDirty(wid, trimmed, prevText); // keep content recoverable
+          }
+          throw err;
+        }
         const text = buffers.text(wid, trimmed) ?? "";
         const meta = fileMetaCache.get(tabKey(wid, trimmed)) ?? {
           mtimeMs: 0,
@@ -419,9 +439,15 @@ export function App() {
             : opened;
         });
 
+        if (seq !== navSeqRef.current) {
+          return { text, mtimeMs: meta.mtimeMs, size: meta.size }; // superseded mid-load
+        }
         buffers.activate(wid, trimmed);
         setEditorDoc(text);
         await applyLanguage(trimmed);
+        if (seq !== navSeqRef.current) {
+          return { text, mtimeMs: meta.mtimeMs, size: meta.size }; // (helium P2-3)
+        }
         setPath(trimmed);
         setConflict(null);
         setPendingClosePath(null);
@@ -447,6 +473,7 @@ export function App() {
     async (target: string | TabInfo): Promise<void> => {
       const targetPath = typeof target === "string" ? target : target.path;
       const wid = latestStoreState.activeWid;
+      const seq = ++navSeqRef.current; // (helium P2-3)
       debugMark("switch:start");
 
       const activated = buffers.activate(wid, targetPath);
@@ -473,10 +500,12 @@ export function App() {
 
       const text = buffers.text(wid, targetPath) ?? "";
       setEditorDoc(text);
-      await applyLanguage(targetPath);
+      // (helium P2-3) path/conflict state must pair with the doc, not lag it
       setPath(targetPath);
       setConflict(null);
       setPendingClosePath(null);
+      await applyLanguage(targetPath);
+      if (seq !== navSeqRef.current) return; // superseded mid-switch
       saveState({ lastPath: targetPath });
       setStatus(`switched to ${targetPath}`);
       debugMeasure("switch", "switch:start", "switch:end");
@@ -490,14 +519,19 @@ export function App() {
       const targetPath = typeof target === "string" ? target : target.path;
       const wid = latestStoreState.activeWid;
 
+      // (helium P2-5) closing a BACKGROUND tab must not re-run the select
+      // pipeline for the still-active tab (it reset the doc + dismissed dialogs)
+      const wasActive = latestStoreState.activePath === targetPath;
       buffers.close(wid, targetPath); // owns the view reset when the closed buffer was active
       store.update((s: StoreState) => closeTab(s, wid, targetPath));
       setPendingClosePath((prev) => (prev === targetPath ? null : prev));
       setConflict((prev) => (prev !== null && prev.path === targetPath ? null : prev));
 
       const nextActive = latestStoreState.activePath; // store subscriber runs synchronously
-      if (nextActive !== null && nextActive !== "") {
+      if (wasActive && nextActive !== null && nextActive !== "") {
         void selectTabByPath(nextActive);
+      } else if (!wasActive) {
+        setStatus(`closed ${targetPath}`); // active tab untouched
       } else {
         // last tab closed — the view is already empty via buffers.close(); do NOT
         // double-reset (BufferManager owns the view, glm-5.3 contract checkpoint)
@@ -533,31 +567,41 @@ export function App() {
   );
 
   const deleteJournalForPath = useCallback(
-    async (targetPath: string, wasJournaled: boolean): Promise<void> => {
+    // (helium P2-8) returns success so callers can adjust their status line;
+    // cleanup happens ONLY after the DELETE resolves — a failed call must not
+    // strand the server entry while the local maps forget it
+    async (targetPath: string, wasJournaled: boolean): Promise<boolean> => {
       const knownRev = journalRevsRef.current.get(targetPath);
-      if (knownRev === undefined && !wasJournaled) return;
+      if (knownRev === undefined && !wasJournaled) return true;
       try {
         await removeJournal(targetPath, knownRev ?? 0);
+        journalRevsRef.current.delete(targetPath);
+        journalMapRef.current.delete(targetPath);
+        setRecoveryEntries((prev) => prev.filter((e) => e.path !== targetPath));
+        return true;
       } catch (err) {
         if (isUnauthorizedError(err)) {
           setStatus("unauthorized (401): check bearer token");
         }
-      } finally {
-        journalRevsRef.current.delete(targetPath);
-        journalMapRef.current.delete(targetPath);
-        setRecoveryEntries((prev) => prev.filter((e) => e.path !== targetPath));
+        return false;
       }
     },
     [],
   );
 
   // Step 9 & 10: save 200 -> buffers.onSaved -> store.markSaved -> DELETE journal; 409 -> conflict UI.
+  // (helium P2-1/P2-2) explicitPath for Overwrite-from-conflict-bar, per-key
+  // in-flight guard, text snapshot before PUT, stat-before-overwrite.
+  const savingKeysRef = useRef(new Set<string>());
   const save = useCallback(
-    async (forceOverwrite = false): Promise<void> => {
+    async (forceOverwrite = false, explicitPath?: string): Promise<void> => {
       const view = viewRef.current;
       const wid = latestStoreState.activeWid;
-      const targetPath = (latestStoreState.activePath ?? path).trim();
+      const targetPath = (explicitPath ?? latestStoreState.activePath ?? path).trim();
       if (view === null || targetPath === "") return;
+      const saveKey = tabKey(wid, targetPath);
+      if (savingKeysRef.current.has(saveKey)) return; // no duplicate overlapping PUTs
+      savingKeysRef.current.add(saveKey);
 
       debugMark("save:start");
       setStatus(forceOverwrite ? `overwriting ${targetPath}…` : `saving ${targetPath}…`);
@@ -567,30 +611,47 @@ export function App() {
         (t) => t.wid === wid && t.path === targetPath,
       );
       const cachedMeta = fileMetaCache.get(tabKey(wid, targetPath));
-      const baseMtime: number | undefined =
+      let baseMtime: number | undefined =
         tab !== undefined && (tab.mtimeBase ?? 0) > 0 && tab.mtimeBase !== null
           ? tab.mtimeBase
           : cachedMeta !== undefined && cachedMeta.mtimeMs > 0
             ? cachedMeta.mtimeMs
             : undefined;
 
-      const payload: { path: string; text: string; base?: number } =
-        forceOverwrite || baseMtime === undefined
-          ? { path: targetPath, text }
-          : { path: targetPath, text, base: baseMtime };
-
       try {
+        // (helium P2-1) Overwrite must acknowledge the CURRENT disk state, not
+        // the stale conflict-time base — re-stat so the server 409s if the file
+        // changed again since the user saw the conflict
+        if (forceOverwrite) {
+          try {
+            const statRes = await authFetch(`/api/ws/stat?path=${encodeURIComponent(targetPath)}`);
+            if (statRes.ok) {
+              const stat = (await statRes.json()) as { mtimeMs?: number };
+              if (typeof stat.mtimeMs === "number" && stat.mtimeMs > 0) baseMtime = stat.mtimeMs;
+            } else if (statRes.status === 404) {
+              baseMtime = undefined; // file vanished — create semantics
+            }
+          } catch {
+            /* keep the known base — the server still guards */
+          }
+        }
+
+        const payload: { path: string; text: string; base?: number } =
+          baseMtime === undefined ? { path: targetPath, text } : { path: targetPath, text, base: baseMtime };
+
         const res = await authFetch("/api/ws/file", {
           method: "PUT",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(payload),        });
+          body: JSON.stringify(payload),
+        });
 
         if (res.status === 401) {
           setStatus("unauthorized (401): check bearer token");
           return;
         }
 
-        const body = (await res.json()) as { mtimeMs?: number; message?: string };
+        // (helium P2-7) non-JSON error bodies must not mask the HTTP status
+        const body = (await res.json().catch(() => ({}))) as { mtimeMs?: number; message?: string };
 
         if (res.status === 409) {
           const msg = body.message ?? "file changed on disk — reload or overwrite";
@@ -608,21 +669,31 @@ export function App() {
         const newSize = byteLength(text);
         fileMetaCache.set(tabKey(wid, targetPath), { mtimeMs: newMtime, size: newSize });
 
-        buffers.onSaved(wid, targetPath, newMtime, newSize);
+        // (helium P2-2) only settle if the doc was NOT edited mid-PUT — an edit
+        // during flight keeps the tab dirty with just the new mtime baseline
+        const textNow = buffers.text(wid, targetPath);
+        const editedDuringFlight = textNow !== null && textNow !== text;
+        await buffers.onSaved(wid, targetPath, newMtime, newSize);
         store.update((s: StoreState) => {
           const opened = openTab(s, wid, targetPath, newMtime, newSize);
-          const saved = markSaved(opened, wid, targetPath, newMtime, newSize);
-          return setJournaled(saved, wid, targetPath, false);
+          return editedDuringFlight
+            ? markDirty(opened, wid, targetPath, byteLength(textNow))
+            : setJournaled(markSaved(opened, wid, targetPath, newMtime, newSize), wid, targetPath, false);
         });
 
-        await deleteJournalForPath(targetPath, tab?.journaled ?? false);
-        setConflict(null);
-        setPendingClosePath(null);
+        const journalDeleted = await deleteJournalForPath(targetPath, tab?.journaled ?? false);
+        // (helium P2-2) only clear dialog state for the tab the user is still on
+        if (latestStoreState.activePath === targetPath) {
+          setConflict(null);
+          setPendingClosePath(null);
+        }
         setTreeRefresh((n) => n + 1);
-        setStatus(`saved ${targetPath}`);
+        setStatus(journalDeleted ? `saved ${targetPath}` : `saved ${targetPath} (journal cleanup deferred)`);
         debugMeasure("save", "save:start", "save:end");
       } catch (err) {
         setStatus(`save failed: ${errorMessage(err)}`);
+      } finally {
+        savingKeysRef.current.delete(saveKey);
       }
     },
     [deleteJournalForPath, path],
@@ -633,8 +704,15 @@ export function App() {
     async (item: string | RecoveryEntry): Promise<void> => {
       const entryPath = typeof item === "string" ? item : item.path;
       const record = journalMapRef.current.get(entryPath);
-      if (record === undefined) return;
-      setRecoveryBusy(entryPath); // neon t2-1: block duplicate restore/discard clicks
+      if (record === undefined) {
+        // (helium P2-6) a stale panel entry must not linger clickable forever
+        setRecoveryEntries((prev) => prev.filter((e) => e.path !== entryPath));
+        setStatus(`recovery entry vanished: ${entryPath}`);
+        return;
+      }
+      if (recoveryBusyRef.current !== null) return; // (helium P2-6) sync re-entry guard
+      recoveryBusyRef.current = entryPath;
+      setRecoveryBusy(entryPath);
       try {
 
       const wid = latestStoreState.activeWid;
@@ -655,13 +733,18 @@ export function App() {
 
       setEditorDoc(record.text);
       await applyLanguage(entryPath);
+      recoveryBusyRef.current = null;
       setPath(entryPath);
       setConflict(null);
       setPendingClosePath(null);
       setRecoveryEntries((prev) => prev.filter((e) => e.path !== entryPath));
       saveState({ lastPath: entryPath });
       setStatus(`restored ${entryPath} from journal (unsaved)`);
+      } catch (err) {
+        // (helium P2-6) the void'd promise must never reject unhandled
+        setStatus(`restore failed: ${errorMessage(err)}`);
       } finally {
+        if (recoveryBusyRef.current === entryPath) recoveryBusyRef.current = null;
         setRecoveryBusy(null);
       }
     },
@@ -674,6 +757,10 @@ export function App() {
       const record = journalMapRef.current.get(entryPath);
       const rev = record?.rev ?? journalRevsRef.current.get(entryPath) ?? 0;
 
+      // (helium P2-6) discard never SET busy on entry — duplicates were possible
+      if (recoveryBusyRef.current !== null) return;
+      recoveryBusyRef.current = entryPath;
+      setRecoveryBusy(entryPath);
       try {
         await removeJournal(entryPath, rev);
         journalMapRef.current.delete(entryPath);
@@ -687,6 +774,7 @@ export function App() {
           setStatus(`discard failed: ${errorMessage(err)}`);
         }
       } finally {
+        if (recoveryBusyRef.current === entryPath) recoveryBusyRef.current = null;
         setRecoveryBusy(null);
       }
     },
@@ -719,7 +807,7 @@ return (
         <button type="button" onClick={() => void openFileAtPath(conflict.path, true)}>
           Reload
         </button>
-        <button type="button" onClick={() => void save(true)}>
+        <button type="button" onClick={() => void save(true, conflict.path)}>
           Overwrite
         </button>
         <button type="button" onClick={() => setConflict(null)}>
