@@ -11,6 +11,8 @@ body { background: var(--bg); color: var(--fg); font: 13px/1.45 system-ui, "Sego
 #app, .app { display: flex; flex-direction: column; height: 100%; }
 header { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--border); }
 .path { flex: 1; background: #0f1114; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font: inherit; }
+.token { width: 170px; background: #0f1114; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font: inherit; }
+.token::placeholder { color: #5a616e; }
 button { background: #1c2027; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
 button:hover { border-color: var(--accent); }
 .status { color: #8b93a1; min-width: 200px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -206,6 +206,8 @@ export function App() {
   // Step 2: React/Preact state mirror subscribed to module-scope store.
   const [storeState, setStoreState] = useState(latestStoreState);
   const [path, setPath] = useState(loadState().lastPath ?? "");
+  const [token, setToken] = useState(loadState().token ?? ""); // (ux) visible bearer input
+  const [bootNonce, setBootNonce] = useState(0); // (ux) re-run boot after a token change
   const [status, setStatus] = useState("ready");
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [pendingClosePath, setPendingClosePath] = useState<string | null>(null);
@@ -404,7 +406,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [bootNonce]); // (ux) re-run the boot (recovery list) after a token change
 
   // Step 6: file open — GET /api/ws/file (via BufferManager.open) -> store.openTab -> buffers.activate -> view update.
   const openFileAtPath = useCallback(
@@ -822,11 +824,40 @@ export function App() {
 return (
   <div class="app">
     <header>
+      {/* (ux) the bearer token had NO input field — the console/localStorage was
+          the only way, and localStorage is PER-ORIGIN (127.0.0.1 ≠ localhost),
+          which is why the token "did not work" across hosts */}
+      <input
+        class="token"
+        type="password"
+        placeholder="bearer token"
+        title="bearer token from the server console (saved per-origin)"
+        value={token}
+        style={
+          status.includes("401") || status.includes("unauthorized")
+            ? { borderColor: "#e06c75" }
+            : undefined
+        }
+        onInput={(e) => setToken(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+        }}
+        onBlur={() => {
+          const next = token.trim();
+          if (next === (loadState().token ?? "")) return;
+          saveState({ token: next });
+          setBootNonce((n) => n + 1); // re-fetch the recovery list with the new token
+          setStatus(next === "" ? "token cleared" : "token saved");
+        }}
+      />
       <input
         class="path"
         type="text"
         value={path}
         onInput={(e) => setPath(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void openFileAtPath(path);
+        }}
       />
       <button type="button" onClick={() => void openFileAtPath(path)}>
         Open
