@@ -5,6 +5,7 @@ import { BufferManager } from "./buffers";
 import type { LoadResult } from "./buffers";
 import { createEditor, makeState } from "./editor";
 import {
+  encodeJournalMeta,
   flushPending,
   initJournalClient,
   listEntries,
@@ -38,15 +39,6 @@ interface StoreState {
   activeWid: string;
   tabs: TabInfo[];
   activePath: string | null;
-}
-
-interface JournalRecord {
-  path: string;
-  text: string;
-  mtimeBase: number;
-  sizeBase: number;
-  rev: number;
-  updatedAt: number;
 }
 
 interface ConflictState {
@@ -179,21 +171,25 @@ const buffers = new BufferManager({
     return { text: body.text, mtimeMs: body.mtimeMs, size };
   },
   async onJournal(tab: TabInfo, text: string): Promise<void> {
-    const meta = Buffer.from(
-      JSON.stringify({
-        path: tab.path,
-        mtimeMs: tab.mtimeBase ?? 0,
-        size: tab.sizeBase ?? 0,
-        sha256: null,
-        cursor: 0,
-        scroll: 0,
-      }),
-    ).toString("base64url");
+    // (neon-app-std4 T1-1 BLOCKER) Buffer is Node-only — browser code must use
+    // the btoa-based encoder; Buffer.from threw ReferenceError on every PUT
+    const meta = encodeJournalMeta({
+      wid: tab.wid,
+      path: tab.path,
+      mtimeBase: tab.mtimeBase ?? 0,
+      sizeBase: tab.sizeBase ?? 0,
+    });
     const res = await authFetch(
       `/api/journal/entry?wid=${encodeURIComponent(tab.wid)}&windowId=${encodeURIComponent(windowId)}`,
       { method: "PUT", headers: { "content-type": "text/plain", "x-wsed-meta": meta }, body: text },
     );
-    if (!res.ok && res.status !== 409) {
+    if (res.status === 409) {
+      // (neon-app-std4 T1-2) the PUT was REJECTED — the text is NOT in the
+      // journal; marking journaled here let eviction drop unsaved text. Leave
+      // dirty: eviction re-journals after the base is refreshed (save/reload).
+      return;
+    }
+    if (!res.ok) {
       throw new Error(`journal put failed: HTTP ${res.status}`);
     }
     store.update((s: StoreState) => setJournaled(s, tab.wid, tab.path, true));
@@ -350,6 +346,7 @@ export function App() {
 
         const nextRecovery: RecoveryEntry[] = [];
         for (const entry of entries) {
+          if (cancelled) return; // (neon T2-2) stop firing stats after unmount
           let drift = false;
           try {
             const statRes = await authFetch(
@@ -358,7 +355,9 @@ export function App() {
             if (statRes.status === 401) {
               if (!cancelled) {                setStatus("unauthorized (401): check bearer token");
               }
-              return;
+              // (neon T2-4) keep the phase-1 maps and show entries processed so
+              // far — an empty recovery panel beside populated refs diverges
+              break;
             }
             if (!statRes.ok) {
               drift = true;
@@ -384,8 +383,12 @@ export function App() {
 
         if (!cancelled && nextRecovery.length > 0) {
           setRecoveryEntries(nextRecovery);
-          setStatus(
-            `found ${nextRecovery.length} recovery ${nextRecovery.length === 1 ? "entry" : "entries"}`,          );
+          // (neon T2-1) don't clobber status if the user already opened a file
+          if (latestStoreState.tabs.length === 0) {
+            setStatus(
+              `found ${nextRecovery.length} recovery ${nextRecovery.length === 1 ? "entry" : "entries"}`,
+            );
+          }
         }
       } catch (err) {
         if (cancelled) return;
@@ -435,6 +438,11 @@ export function App() {
           mtimeMs: 0,
           size: byteLength(text),
         };
+        // (neon T2-3/T3-1) seq check BEFORE the store write — a superseded open
+        // must not add tabs or flip saved/journaled flags with its stale meta
+        if (seq !== navSeqRef.current) {
+          return { text, mtimeMs: meta.mtimeMs, size: meta.size };
+        }
 
         store.update((s: StoreState) => {          const opened = openTab(s, wid, trimmed, meta.mtimeMs, meta.size);
           return forceReload
@@ -521,6 +529,7 @@ export function App() {
     (target: string | TabInfo): void => {
       const targetPath = typeof target === "string" ? target : target.path;
       const wid = latestStoreState.activeWid;
+      navSeqRef.current += 1; // (neon T3-3) invalidate in-flight open/select — they must not resurrect a closed tab
 
       // (helium P2-5) closing a BACKGROUND tab must not re-run the select
       // pipeline for the still-active tab (it reset the doc + dismissed dialogs)
@@ -609,7 +618,16 @@ export function App() {
       debugMark("save:start");
       setStatus(forceOverwrite ? `overwriting ${targetPath}…` : `saving ${targetPath}…`);
 
-      const text = view.state.doc.toString();
+      // (neon T3-2/T4-2 BLOCKER) the text must come from the TARGET file — the
+      // Overwrite button passes conflict.path while the view holds the ACTIVE
+      // doc; snapshotting the view wrote file A's text into file B
+      const fromView = targetPath === (latestStoreState.activePath ?? "") && view !== null;
+      const targetLoaded = buffers.text(wid, targetPath);
+      if (!fromView && targetLoaded === null) {
+        setStatus(`cannot save ${targetPath} — not loaded in this window`);
+        return;
+      }
+      const text: string = fromView ? view.state.doc.toString() : (targetLoaded as string);
       const tab = latestStoreState.tabs.find(
         (t) => t.wid === wid && t.path === targetPath,
       );
@@ -658,7 +676,11 @@ export function App() {
 
         if (res.status === 409) {
           const msg = body.message ?? "file changed on disk — reload or overwrite";
-          setConflict({ path: targetPath, message: msg });
+          // (neon T4-2) a 409 for a BACKGROUND tab must not open the dialog —
+          // the Overwrite button reads the ACTIVE view's doc (cross-file risk)
+          if (targetPath === (latestStoreState.activePath ?? "")) {
+            setConflict({ path: targetPath, message: msg });
+          }
           setStatus(`conflict: ${msg}`);
           return;
         }
@@ -678,9 +700,12 @@ export function App() {
         const editedDuringFlight = textNow !== null && textNow !== text;
         await buffers.onSaved(wid, targetPath, newMtime, newSize);
         store.update((s: StoreState) => {
+          // (neon T4-2) a tab closed mid-PUT must NOT be resurrected by openTab
+          const tabExists = s.tabs.some((t) => t.wid === wid && t.path === targetPath);
+          if (editedDuringFlight && !tabExists) return s;
           const opened = openTab(s, wid, targetPath, newMtime, newSize);
           return editedDuringFlight
-            ? markDirty(opened, wid, targetPath, byteLength(textNow))
+            ? markDirty(opened, wid, targetPath, byteLength(textNow as string))
             : setJournaled(markSaved(opened, wid, targetPath, newMtime, newSize), wid, targetPath, false);
         });
 
@@ -716,6 +741,7 @@ export function App() {
       if (recoveryBusyRef.current !== null) return; // (helium P2-6) sync re-entry guard
       recoveryBusyRef.current = entryPath;
       setRecoveryBusy(entryPath);
+      const seq = ++navSeqRef.current; // (neon T4-1) restore is navigation too
       try {
 
       const wid = latestStoreState.activeWid;
@@ -736,6 +762,7 @@ export function App() {
 
       setEditorDoc(record.text);
       await applyLanguage(entryPath);
+      if (seq !== navSeqRef.current) return; // (neon T4-1) superseded mid-restore
       recoveryBusyRef.current = null;
       setPath(entryPath);
       setConflict(null);
@@ -768,6 +795,11 @@ export function App() {
         await removeJournal(entryPath, rev);
         journalMapRef.current.delete(entryPath);
         journalRevsRef.current.delete(entryPath);
+        // (neon T4-3) an OPEN tab must not keep journaled=true — its text is no
+        // longer in the journal, and eviction trusts that flag (no-op if closed)
+        store.update((s: StoreState) =>
+          setJournaled(s, latestStoreState.activeWid, entryPath, false),
+        );
         setRecoveryEntries((prev) => prev.filter((e) => e.path !== entryPath));
         setStatus(`discarded recovery entry ${entryPath}`);
       } catch (err) {

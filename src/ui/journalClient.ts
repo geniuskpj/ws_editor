@@ -83,6 +83,13 @@ function buildMetaHeader(tab: JournalTabRef): string {
     cursor: 0,
     scroll: 0,
   });
+}
+
+/** Browser-safe base64url meta encoder — Buffer is Node-only and must never
+ *  appear in UI code (neon-app-std4 T1-1: App.tsx used Buffer.from and every
+ *  journal PUT would throw ReferenceError at runtime). */
+export function encodeJournalMeta(tab: JournalTabRef): string {
+  return buildMetaHeader(tab);
 }function putUrl(wid: string, windowId: string): string {
   // DEBUG-LATER: confirm exact PUT route path with server contract
   return `/api/journal/entry?wid=${encodeURIComponent(wid)}&windowId=${encodeURIComponent(windowId)}`;
