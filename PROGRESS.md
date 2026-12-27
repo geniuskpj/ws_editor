@@ -46,7 +46,8 @@ retry policies, refusal recipe). Rule reminders kept here:
 - Commit 6 `791fc39` DONE: App.tsx shell wiring — assembled from two neon drafts (c5-wire-second logic + c5-render JSX) via ws/hanchat_ui_test/assemble_app.mjs (22 integration fixes as data), FileTree/journalClient/tree.tsx drafts landed, conflict bars + recovery panel + perf marks wired. tsc ✓ 34/34 ✓ build ✓ budgets PASS (ui 340KB raw / 99KB brotli / server 864KB).
 - Reviewer-2 ds passes: buffers.ts (12+10 findings applied), store.ts (7 findings applied), tabs/recovery (glm-5.3 pass). journal.ts review debt remains.
 - Coding-backend constraint (FINAL, 15+ tests): project mode ALWAYS runs the file-block parser → prose reviews get dropped. Reviews must use ask.php inline. Code production (auto + FILE blocks) works. See ws/hanchat_ui_test/STATUS.md for the full model matrix + pipeline analysis.
-- Remaining M1: dev-server smoke (open/edit/save/journal round-trip + kill-recovery), then PR `m1-journal-sessions` → main. Review debt: journal.ts independent pass, small shared files.
+- M1 full-file review round COMPLETE (commits 6a-6c,7,8): journal.ts 4 rounds (ds/glm/neon/astra, 26 findings), journalClient+tree+watch+config+server+events (ds, 34 findings), App.tsx (ds P1 + helium P2, 14 findings). All applied, 34/34 green. Deferred items in development.md ledger. Helium verification pass on revised files STAGED (ws/hanchat_ui_test/tasks/m1-verify-input.txt; helium 503 at review time).
+- Remaining M1: dev-server smoke (open/edit/save/journal round-trip + kill-recovery), then PR `m1-journal-sessions` → main.
 - hanchat.ts edits pending NEXT pi restart: workspace-root path resolution, 45s idle guard + 180s timeout, model_info capture, CODE_DEFAULT_MODEL glm-5.3 + fallback chain (deepseek-v4.1-flash → gpt-6.2-sol → gpt-6.3-astra).
 
 (coding-backend recipe + model matrix moved to ws/hanchat_ui_test/STATUS.md)
