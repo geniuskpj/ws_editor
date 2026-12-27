@@ -805,7 +805,12 @@ return (
       <span class="status">{status}</span>
     </header>
     {conflict !== null && (
-      <div class="conflict-bar">
+      <div
+        class="conflict-bar"
+        role="alertdialog"
+        aria-label={`save conflict: ${conflict.path}`}
+      >
+        {/* (neon-std3 #2) the two banners can stack — label them for AT users */}
         <span>{conflict.message}</span>
         <button type="button" onClick={() => void openFileAtPath(conflict.path, true)}>
           Reload
@@ -819,7 +824,7 @@ return (
       </div>
     )}
     {pendingClosePath !== null && (
-      <div class="conflict-bar">
+      <div class="conflict-bar" role="alertdialog" aria-label={`confirm close: ${pendingClosePath}`}>
         <span>unsaved changes in {pendingClosePath}</span>
         <button type="button" onClick={() => closeTabByPath(pendingClosePath)}>
           Confirm close
