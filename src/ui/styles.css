@@ -278,3 +278,45 @@ button:hover { border-color: var(--accent); }
   color: #14161a;
   font-weight: 700;
 }
+
+/* --- M1 additions: unstyled JSX classes --- */
+.conflict-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #2a2320;
+  border: 1px solid #665;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.recovery-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.recovery-meta {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+  color: #8b93a1;
+}
+
+.tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 160px;
+  white-space: nowrap;
+}
+
+.tabs-truncated-before,
+.tabs-truncated-after {
+  flex-shrink: 0;
+  align-self: center;
+  padding: 2px 6px;
+  font-size: 11px;
+  color: #8b93a1;
+  user-select: none;
+}
