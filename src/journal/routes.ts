@@ -42,12 +42,14 @@ function decodeMeta(header: string | undefined): JournalMeta {
   }
   const o = parsed as Record<string, unknown>;
   if (typeof o.path !== "string" || o.path === "") throw AppError.badRequest("meta.path required");
-  if (typeof o.mtimeMs !== "number" || !Number.isFinite(o.mtimeMs)) {
-    throw AppError.badRequest("meta.mtimeMs must be a number");
+  if (typeof o.mtimeMs !== "number" || !Number.isFinite(o.mtimeMs) || o.mtimeMs < 0) {
+    // (neon-ev-rt) negative mtime/size are garbage — reject, don't coerce
+    throw AppError.badRequest("meta.mtimeMs must be a non-negative number");
   }
-  if (typeof o.size !== "number" || !Number.isFinite(o.size)) {
-    throw AppError.badRequest("meta.size must be a number");
+  if (typeof o.size !== "number" || !Number.isFinite(o.size) || o.size < 0) {
+    throw AppError.badRequest("meta.size must be a non-negative number");
   }
+  // cursor/scroll stay opaque (client state — same contract as journal.ts F8)
   if (o.sha256 !== null && typeof o.sha256 !== "string") {
     throw AppError.badRequest("meta.sha256 must be a string or null");
   }
@@ -82,7 +84,32 @@ export function registerJournalRoutes(app: Hono, store: JournalStore): void {
     if (Number.isFinite(contentLength) && contentLength > LIMITS.fileReadBytes) {
       throw AppError.tooLarge(`journal payload exceeds ${LIMITS.fileReadBytes}B`);
     }
-    const text = await c.req.text();
+    // (neon-ev-rt HIGH) chunked / missing Content-Length bypasses the header
+    // pre-check — stream-read with a hard cap instead of slurping c.req.text()
+    let text: string;
+    if (contentLength > 0) {
+      text = await c.req.text();
+    } else {
+      const reader = c.req.raw.body?.getReader();
+      if (reader === undefined) {
+        text = "";
+      } else {
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        const dec = new TextDecoder();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > LIMITS.fileReadBytes) {
+            await reader.cancel();
+            throw AppError.tooLarge(`journal payload exceeds ${LIMITS.fileReadBytes}B`);
+          }
+          chunks.push(value);
+        }
+        text = chunks.map((c) => dec.decode(c, { stream: true })).join("") + dec.decode();
+      }
+    }
     if (Buffer.byteLength(text, "utf8") > LIMITS.fileReadBytes) {
       throw AppError.tooLarge(`journal payload exceeds ${LIMITS.fileReadBytes}B`);
     }
@@ -126,10 +153,13 @@ export function registerJournalRoutes(app: Hono, store: JournalStore): void {
     const wid = q("wid");
     const windowId = q("windowId");
     const p = normalizeRel(q("path"));
+    if (p.length > 1024) throw AppError.badRequest("path too long"); // (neon-ev-rt) uncapped path length
     if (!ID_RE.test(wid) || !ID_RE.test(windowId)) throw AppError.badRequest("wid/windowId must match [A-Za-z0-9_-]{1,128}");
     const rawRev = c.req.query("rev") ?? "";
-    if (!/^\d+$/.test(rawRev) || !Number.isSafeInteger(Number(rawRev))) {
-      throw AppError.badRequest("integer rev required"); // rejects "", " ", 1e25 (neon R1-2)
+    // (neon-ev-rt) rev 0 / leading zeros: DELETE ?rev=0 on a never-existing path
+    // would idempotent-true on the tombstone-default — require a real rev ≥ 1
+    if (!/^[1-9]\d*$/.test(rawRev) || !Number.isSafeInteger(Number(rawRev))) {
+      throw AppError.badRequest("integer rev >= 1 required");
     }
     const rev = Number(rawRev);
     const removed = await store.remove({ wid, windowId, path: p }, rev);

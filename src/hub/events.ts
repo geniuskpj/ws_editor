@@ -146,9 +146,40 @@ export function attachEventsHub(
       socket.destroy();
       return;
     }
+    // (neon-ev HIGH) dead-peer detection: ws has no server heartbeat by
+    // default — half-open TCP peers held sockets + watchers + memory forever.
+    // 30s ping; a peer missing one pong is terminated (close handler cleans up).
+    const clientMeta = new WeakMap<WebSocket, { alive: boolean }>();
+    const heartbeat = setInterval(() => {
+      for (const st of states.values()) {
+        for (const client of st.sockets) {
+          const meta = clientMeta.get(client);
+          if (meta === undefined) continue;
+          if (!meta.alive) {
+            client.terminate();
+            continue;
+          }
+          meta.alive = false;
+          client.ping();
+        }
+      }
+    }, 30_000);
+    wss.on("close", () => clearInterval(heartbeat));
+
     wss.handleUpgrade(req, socket, head, (client) => {
-      client.on("error", () => {
-        client.terminate(); // unhandled 'error' events crash the process (neon R2-4)
+      clientMeta.set(client, { alive: true });
+      client.on("pong", () => {
+        const meta = clientMeta.get(client);
+        if (meta !== undefined) meta.alive = true;
+      });
+      client.on("error", (err) => {
+        // unhandled 'error' events crash the process (neon R2-4); oversize
+        // frames get a clean 1009 where possible (neon-ev LOW)
+        if (err.message.includes("oversize") || err.message.includes("Max payload")) {
+          client.close(1009, "message too big");
+        } else {
+          client.terminate();
+        }
       });
       client.on("message", (data: unknown) => {
         let parsed: unknown;
@@ -186,6 +217,7 @@ export function attachEventsHub(
         }
       });
       client.on("close", () => {
+        clientMeta.delete(client);
         for (const [wid, st] of states) {
           if (st.sockets.delete(client)) releaseIfIdle(wid, st);
         }
