@@ -1,6 +1,6 @@
 # M2 plan — terminal dock (local PTY, Windows-first)
 
-**Branch:** `m2-terminal-dock` (stacked on `m1-journal-sessions` until M1 merges) · **Status:** planned · 2026-12-27
+**Branch:** `m2-terminal-dock` (stacked on `m1-journal-sessions` until M1 merges) · **Status:** drafted (commits M2(1)-(4)) · validation deferred (user: debug in 1h) · 2026-12-27
 **Source:** astra plan (session_astra-m2-01, instruction 19) + local probe results. Upstream: plan.md §10.3/§12 (terminal M2), D8 boundary (remote = M5).
 
 ---
@@ -53,10 +53,10 @@ Ring: **256 KiB/session**, whole-chunk eviction; flush 30ms/16KiB; replay+live s
 
 | File | Action | Contents |
 |---|---|---|
-| `src/terminal/probe.ts` | add | bridge discovery + proof (script.exe candidates, conhost path, pickBridge) |
-| `src/terminal/local.ts` | replace stub | hub lifecycle, spawn via bridge, resize, byte ring, 30ms coalesce, idempotent close/dispose |
-| `src/terminal/routes.ts` | add | REST sessions + `/api/ws/terminal` upgrade/attach (guarded) |
-| `src/index.ts` | wire | hub instance, guarded routes, shutdown disposal |
+| `src/terminal/probe.ts` | ✅ add (neon-drafted) | bridge discovery + proof (script.exe candidates, conhost path, pickBridge) |
+| `src/terminal/local.ts` | ✅ replace stub | hub lifecycle, spawn via bridge, resize, byte ring, 30ms coalesce, idempotent close/dispose |
+| `src/terminal/routes.ts` | ✅ add (neon-reviewed, 10 findings applied) | REST sessions + `/api/ws/terminal` upgrade/attach (guarded) |
+| `src/index.ts` | ✅ wire | hub instance, guarded routes, shutdown disposal |
 | `ui/terminal/term.tsx` + `dock.tsx` | add | lazy xterm lifecycle, drawer, session tabs, states |
 | build + docs | update | package bootstrap if script tier used; budget incl. lazy assets; MSYS2/shell-trust doc |
 

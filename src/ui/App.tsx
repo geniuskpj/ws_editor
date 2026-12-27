@@ -13,6 +13,7 @@ import {
 } from "./journalClient";
 import { extLanguage, loadLanguage } from "./languages";
 import { RecoveryPanel } from "./recovery";
+import { TerminalDock } from "./terminal/dock";
 import type { RecoveryEntry } from "./recovery";
 import { loadState, saveState } from "./storage";
 import {
@@ -1000,6 +1001,8 @@ return (
           onDirtyCloseAttempt={(p) => handleDirtyCloseAttempt(p)}
         />
         <div class="editor-host" ref={hostRef} />
+        {/* (planm2 D4) M2 terminal dock */}
+        <TerminalDock />
         {recoveryEntries.length > 0 && !recoveryCollapsed && (
           <RecoveryPanel
             entries={recoveryEntries}

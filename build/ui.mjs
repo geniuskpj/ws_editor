@@ -26,6 +26,7 @@ await mkdir("dist/public", { recursive: true });
 // copied: dist/public/styles.css held an M0-era `body{}` placeholder, so the
 // whole app rendered unstyled (white/black, vertically stacked)
 await copyFile("src/ui/styles.css", "dist/public/styles.css");
+await copyFile("node_modules/@xterm/xterm/css/xterm.css", "dist/public/xterm.css");
 // (smoke feedback) build stamp so the RUNNING UI is identifiable on sight —
 // the session dialog shows it; a stale server/browser is instantly visible
 const buildStamp = new Date().toISOString().replace("T", " ").slice(0, 19);
