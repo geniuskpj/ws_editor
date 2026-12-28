@@ -50,22 +50,37 @@ async function main(): Promise<void> {
   }
 
   // (neon-index #2) idempotent shutdown: session trees KILLED before exit,
-  // hub/workspace torn down, server closed last — repeated signals are no-ops
+  // hub/workspace torn down, server closed last — repeated signals are no-ops.
+  // (user bug: node lingers in ps after Ctrl+C) the hard-exit watchdog is
+  // scheduled BEFORE any await — the old code reached setTimeout only after
+  // dispose() resolved, so a hung dispose meant NO exit was ever scheduled and
+  // the listening server kept the event loop alive forever.
   let shuttingDown = false;
-  const shutdown = (): void => {
+  const shutdown = (why: string): void => {
     if (shuttingDown) return;
     shuttingDown = true;
-    log.info("shutting down");
+    log.info(`shutting down (${why})`);
+    setTimeout(() => process.exit(0), 2500).unref(); // unconditional watchdog
     void (async () => {
       await terminalHub?.dispose(); // kill session trees FIRST
       workspace.dispose();
       hub.close();
       server.close(() => process.exit(0));
-      setTimeout(() => process.exit(0), 2000).unref();
     })();
   };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  // (user bug) msys/git-bash console close or window kill delivers NO signal
+  // to this child — the wrapper dies, stdin's pipe breaks, and we used to
+  // linger. Arm the stdin guard ONLY for a real interactive TTY: background
+  // jobs (stdin=/dev/null) and detached starts (no stdin) hit instant EOF and
+  // must NOT trigger a shutdown — verified false positive in smoke.
+  if (process.stdin && process.stdin.isTTY) {
+    const onStdinGone = (): void => shutdown("stdin-closed");
+    process.stdin.once("end", onStdinGone);
+    process.stdin.once("close", onStdinGone);
+    process.stdin.resume(); // flow mode so 'end'/'close' can actually fire
+  }
 }
 
 // (neon-index #1) an unhandled main rejection left a half-wired server running
