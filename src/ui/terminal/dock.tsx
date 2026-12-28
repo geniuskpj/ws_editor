@@ -225,13 +225,9 @@ export function TerminalDock({ onCloseSession }: DockProps) {
         return;
       }
 
-      setSessions((prev) => {
-        const remaining = prev.filter((item) => item.id !== id);
-        setActiveId((currentActive) =>
-          currentActive === id ? (remaining[0]?.id ?? null) : currentActive
-        );
-        return remaining;
-      });
+      // (neon-dock #5) side effects OUT of the state updater
+      setSessions((prev) => prev.filter((item) => item.id !== id));
+      setActiveId((currentActive) => (currentActive === id ? null : currentActive));
       setStatusLine(null);
       onCloseSession?.(id);    },
     [onCloseSession]
@@ -239,8 +235,15 @@ export function TerminalDock({ onCloseSession }: DockProps) {
 
   const handlePointerDown = useCallback(
     (ev: JSX.TargetedPointerEvent<HTMLDivElement>) => {
-      if (collapsed) return;      ev.preventDefault();
-      ev.currentTarget.setPointerCapture(ev.pointerId);
+      if (collapsed) return;
+      if (ev.button !== 0) return; // (neon-dock #3) primary button only
+      if (dragRef.current.active) return; // (neon-dock #3) concurrent pointer
+      ev.preventDefault();
+      try {
+        ev.currentTarget.setPointerCapture(ev.pointerId); // (neon-dock #3) may throw
+      } catch {
+        return;
+      }
       dragRef.current = {
         active: true,
         pointerId: ev.pointerId,
@@ -261,6 +264,13 @@ export function TerminalDock({ onCloseSession }: DockProps) {
     },
     []
   );
+
+  // (neon-dock #4) re-clamp persisted/active height when the viewport shrinks
+  useEffect(() => {
+    const onResize = (): void => setHeight((h) => clampHeight(h));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const finishPointerDrag = useCallback(
     (ev: JSX.TargetedPointerEvent<HTMLDivElement>) => {
@@ -322,6 +332,7 @@ export function TerminalDock({ onCloseSession }: DockProps) {
         onPointerMove={handlePointerMove}
         onPointerUp={finishPointerDrag}
         onPointerCancel={finishPointerDrag}
+        onLostPointerCapture={finishPointerDrag}
         onKeyDown={handleHandleKeyDown}
       />
 
@@ -341,13 +352,8 @@ export function TerminalDock({ onCloseSession }: DockProps) {
                   setActiveId(session.id);
                   setStatusLine(null);
                 }}
-                onKeyDown={(ev) => {
-                  if (ev.key === "Enter" || ev.key === " ") {
-                    ev.preventDefault();
-                    setActiveId(session.id);
-                    setStatusLine(null);
-                  }
-                }}
+                // (neon-dock #2) the nested close <button> handles its own
+                // keyboard activation — no Enter/Space interception here
               >
                 <span>{formatTabLabel(session, index)}</span>
                 <button                  type="button"
@@ -386,7 +392,7 @@ export function TerminalDock({ onCloseSession }: DockProps) {
       {!collapsed && activeId !== null && (
         <div className="dock-body">
           <Term
-            key={activeId}            wsUrl={`ws://${location.host}/api/ws/terminal`}
+            key={activeId}            wsUrl={`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/ws/terminal`}
             token={readAuthToken()}
             sessionId={activeId}
             onStatus={setStatusLine}

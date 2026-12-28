@@ -16,26 +16,15 @@ async function main(): Promise<void> {
   initLog(process.env.WSEDIT_LOG_DIR, process.env.WSEDIT_DEBUG === "1" || cfg.dev);
   const { app, workspace } = createApp(cfg);
 
-  const server = serve({ fetch: app.fetch, port: cfg.port, hostname: cfg.host }, (info: AddressInfo) => {
-    const tokenNote = cfg.tokenGenerated ? cfg.token : "(from WSEDIT_TOKEN)";
-    log.info(`http://${cfg.host}:${info.port}/  workspace=${cfg.workspaceRoot}`);
-    log.info(`token=${tokenNote}${cfg.tokenGenerated ? "  (generated, loopback-only)" : ""}`);
-  });
-
-  const hub = attachEventsHub(server, workspace, { token: cfg.token, originExtra: cfg.originExtra });
-
-  // (planm2 D5) terminal: loopback binds only; probe the bridge, mount routes
+  // (neon-index #3) probe + hub + signal handlers BEFORE serve() — the old
+  // order listened first, so early terminal clients/signals hit a half-wired
+  // server
   let terminalHub: LocalTerminal | null = null;
   if (isLoopbackHost(cfg.host)) {
     const bash = bashCandidates()[0] ?? null;
     const probe = await pickBridge(bash);
     if (probe.bridge !== null && bash !== null) {
       terminalHub = new LocalTerminal({ bridge: probe.bridge, bashPath: bash, workspaceRoot: cfg.workspaceRoot });
-      attachTerminalRoutes(server, app, terminalHub, {
-        token: cfg.token,
-        originExtra: cfg.originExtra,
-        host: cfg.host,
-      });
       log.info(`[terminal] ready: ${probe.bridge.label}`);
     } else {
       log.info(`[terminal] unavailable: ${probe.notes.join(" | ") || "no bridge proven"}`);
@@ -44,16 +33,42 @@ async function main(): Promise<void> {
     log.info("[terminal] disabled (non-loopback bind)");
   }
 
+  const server = serve({ fetch: app.fetch, port: cfg.port, hostname: cfg.host }, (info: AddressInfo) => {
+    const tokenNote = cfg.tokenGenerated ? cfg.token : "(from WSEDIT_TOKEN)";
+    log.info(`http://${cfg.host}:${info.port}/  workspace=${cfg.workspaceRoot}`);
+    log.info(`token=${tokenNote}${cfg.tokenGenerated ? "  (generated, loopback-only)" : ""}`);
+  });
+
+  const hub = attachEventsHub(server, workspace, { token: cfg.token, originExtra: cfg.originExtra });
+  if (terminalHub !== null) {
+    attachTerminalRoutes(server, app, terminalHub, {
+      token: cfg.token,
+      originExtra: cfg.originExtra,
+      host: cfg.host,
+    });
+  }
+
+  // (neon-index #2) idempotent shutdown: session trees KILLED before exit,
+  // hub/workspace torn down, server closed last — repeated signals are no-ops
+  let shuttingDown = false;
   const shutdown = (): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     log.info("shutting down");
-    workspace.dispose();
-    hub.close();
-    void terminalHub?.dispose(); // kill session trees before exit
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 2000).unref();
+    void (async () => {
+      await terminalHub?.dispose(); // kill session trees FIRST
+      workspace.dispose();
+      hub.close();
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 2000).unref();
+    })();
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 }
 
-void main();
+// (neon-index #1) an unhandled main rejection left a half-wired server running
+void main().catch((err: unknown) => {
+  log.error(`startup failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+  process.exit(1);
+});

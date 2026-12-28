@@ -28,6 +28,7 @@ type ClientFrame =
 const BACKOFF_MS = [1000, 2000, 4000] as const;const utf8Encoder = new TextEncoder();
 
 function decodeBase64(b64: string): Uint8Array {
+  // (neon-term #4) callers guard — atob throws on invalid base64
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) {
@@ -52,6 +53,8 @@ export function Term({
 }: TermProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const renderedCursor = useRef<number>(0);
+  const tokenRef = useRef(token); // (neon-term #5) fresh token on reconnects without re-running the effect
+tokenRef.current = token;
   const onStatusRef = useRef(onStatus);
   onStatusRef.current = onStatus;
 
@@ -105,14 +108,15 @@ export function Term({
       const socket = new WebSocket(wsUrl);
       ws = socket;      socket.onopen = () => {
         if (disposed || ws !== socket || !term) return;
-        reconnectAttempts = 0;
+        // (neon-term #3) backoff resets on READY (auth accepted), not on open —
+        // an auth/session rejection right after upgrade must keep backing off
         lastSentCols = 0;
         lastSentRows = 0;
         onStatusRef.current?.("connected");
 
         sendFrame({
           t: "attach",
-          token,
+          token: tokenRef.current,
           id: sessionId,
           after: renderedCursor.current === 0 ? null : renderedCursor.current,
         });
@@ -148,14 +152,26 @@ export function Term({
             term.write(decodeBase64(replayB64));
           }
           renderedCursor.current = frame.next;
+          // (neon-term #3) auth accepted — NOW reset the backoff
+          reconnectAttempts = 0;
         } else if (frame.t === "data") {
           if (frame.at > renderedCursor.current) {
             term.writeln("[gap]");
           }
-          const bytes = decodeBase64(frame.b64);
-          term.write(bytes);
-          renderedCursor.current += bytes.length;
-          sendFrame({ t: "ack", next: renderedCursor.current });
+          let bytes: Uint8Array;
+          try {
+            bytes = decodeBase64(frame.b64); // (neon-term #4) atob throws on garbage
+          } catch {
+            return;
+          }
+          // (neon-term #1/#2) sync the cursor to the SERVER cursor (a trimmed
+          // overlap frame starts before renderedCursor — `+=` desynced it), and
+          // ack AFTER xterm accepted the write (its callback), not before
+          const next = Math.max(renderedCursor.current, frame.at + bytes.length);
+          term.write(bytes, () => {
+            renderedCursor.current = next;
+            sendFrame({ t: "ack", next });
+          });
         } else if (frame.t === "exit") {          exited = true;
           if (reconnectTimer !== null) {
             window.clearTimeout(reconnectTimer);
@@ -236,7 +252,10 @@ export function Term({
       ws?.close();
       term?.dispose();
     };
-  }, [wsUrl, sessionId, token]);
+  // (neon-term #5) token is read from storage per connect (loadState) — keeping
+  // it out of deps stops a token refresh from tearing down the terminal
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wsUrl, sessionId]);
 
   return <div ref={hostRef} className={className} />;
 }
