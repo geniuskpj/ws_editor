@@ -154,9 +154,12 @@ export class LocalSession implements TerminalSession {
 
   resize(cols: number, rows: number): void {
     // (planm2 D1 caveat) script(1)/ConPTY tiers expose no TIOCSWINSZ handle to
-    // the server — resize re-applies stty through the shell input line
+    // the server — resize re-applies stty through the shell input line.
+    // (user bug: 'Rstty: command not found') the leading Ctrl-U (kill-line)
+    // erases any partially-typed user input so the stty command can never
+    // concatenate into garbage like "Rstty"
     if (this.#dead()) return;
-    this.write(`stty cols ${Math.max(2, Math.floor(cols))} rows ${Math.max(1, Math.floor(rows))}\n`);
+    this.write(`\u0015stty cols ${Math.max(2, Math.floor(cols))} rows ${Math.max(1, Math.floor(rows))}\n`);
   }
 
   onData(cb: (chunk: string) => void): () => void {

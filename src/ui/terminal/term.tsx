@@ -93,8 +93,9 @@ tokenRef.current = token;
         rafId = null;
         if (disposed || !fit || !term) return;
         fit.fit();
-        // (user review B3) arm a trailing debounce — the frame is sent once
-        // 250ms after the LAST resize event, so a dock drag sends ONE stty
+        // (user review B3/Bug: stty lines visible + merge with typing) send ONCE
+        // 600ms after the last resize event, prefixed with Ctrl-U (kill-line)
+        // so it can never concatenate with partially-typed user input
         if (resizeSendTimer !== null) window.clearTimeout(resizeSendTimer);
         resizeSendTimer = window.setTimeout(() => {
           resizeSendTimer = null;
@@ -112,7 +113,7 @@ tokenRef.current = token;
               lastSentRows = rows;
             }
           }
-        }, 250);
+        }, 600);
       });
     };
 

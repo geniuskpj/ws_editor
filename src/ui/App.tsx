@@ -238,6 +238,8 @@ export function App() {
   const [treeRefresh, setTreeRefresh] = useState(0);  const [showHidden, setShowHidden] = useState(false);
   // (user review E4/E6) collapsible tree pane + settings dialog
   const [treeOpen, setTreeOpen] = useState(true);
+  const [treeWidth, setTreeWidth] = useState(() => Number(localStorage.getItem('wsed.tree.w')) || 220); // (user: drag-resizable tree)
+  const treeDrag = useRef<{ active: boolean; startX: number; startW: number } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -880,7 +882,6 @@ return (
     <header>
       {/* (astra ux P0) three zones: session | document | status */}
       <div class="session-zone">
-        <button type='button' class='tree-toggle' title='toggle file tree' aria-label='toggle file tree' onClick={() => setTreeOpen((v) => !v)}>{treeOpen ? '◧ tree' : '☰ tree'}</button>
         <button type='button' class='session-btn' title='settings' onClick={() => setSettingsOpen(true)}>⚙</button>
         <button
           type='button'
@@ -960,27 +961,6 @@ return (
         </div>
       </div>
     )}
-{/* Header controls (E4 tree toggle + E6 settings gear) */}
-<button
-  type="button"
-  class="tree-toggle"
-  aria-label={!treeOpen ? "Show file tree" : "Hide file tree"}
-  aria-expanded={!!treeOpen}  title={!treeOpen ? "Show file tree" : "Hide file tree"}
-  onClick={() => setTreeOpen((v) => !v)}
->
-  {!treeOpen ? "▸" : "▾"}
-</button>
-
-<button
-  type="button"
-  class="tree-toggle"
-  aria-label="Settings"
-  title="Settings"
-  onClick={() => setSettingsOpen(true)}
->
-  ⚙
-</button>
-
 {/* Settings dialog (E6) */}
 {settingsOpen && (  <div
     class="session-overlay"
@@ -1029,7 +1009,12 @@ return (
   </div>
 )}
     <div class="main-split">
-      <aside class={treeOpen ? "filetree" : "filetree filetree-collapsed"}>
+      <div class="tree-wrap" style={{ width: treeOpen ? treeWidth + 'px' : '30px' }}>
+        <div class="tree-toolbar">
+          <button type='button' class='tree-toggle' title='toggle file tree' onClick={() => setTreeOpen((v) => !v)}>{treeOpen ? '◧' : '☰'}</button>
+          {treeOpen && <span class='tree-toolbar-label'>FILES</span>}
+        </div>
+        <aside class='filetree'>
         <FileTree
           onOpenFile={(p) => void openFileAtPath(p)}
           refreshSignal={treeRefresh}
@@ -1046,6 +1031,29 @@ return (
           }}
         />
       </aside>
+      </div>
+      <div
+        class='tree-resize'
+        title='drag to resize the file tree'
+        onPointerDown={(ev) => {
+          if (ev.button !== 0 || !treeOpen) return;
+          ev.preventDefault();
+          treeDrag.current = { active: true, startX: ev.clientX, startW: treeWidth };
+          (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
+        }}
+        onPointerMove={(ev) => {
+          const drag = treeDrag.current;
+          if (!drag || !drag.active) return;
+          const next = Math.max(140, Math.min(420, drag.startW + (ev.clientX - drag.startX)));
+          setTreeWidth(next);
+        }}
+        onPointerUp={(ev) => {
+          if (treeDrag.current && treeDrag.current.active) {
+            treeDrag.current = null;
+            localStorage.setItem('wsed.tree.w', String(treeWidth));
+          }
+        }}
+      />
       <div class="main-col">
         <Tabs
           tabs={storeState.tabs}
