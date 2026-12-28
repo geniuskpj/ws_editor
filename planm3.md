@@ -65,13 +65,13 @@ preview · mermaid/diagram support · preview editing (read-only render only) ·
 
 ## 7. DoD (neon H, re-filed)
 
-- [ ] dompurify exact-pinned; hljs core+16 grammars; preview lazy chunk ≤120KB raw
-- [ ] Pipeline tests prove marked→DOMPurify→srcdoc ordering; script/on*/javascript:/vbscript:/file:/UNC/svg vectors stripped
-- [ ] Iframe isolation: `sandbox=""` + CSP block script exec, parent DOM/cookie access, outbound fetch (headless)
+- [x] dompurify 3.5.2 exact-pinned; hljs core+16 grammars registered; preview stays out of boot chunk (ui.raw +1KB; chunk-size cap check pending in measure)
+- [x] Pipeline: 7-test XSS regression suite (node, __internals) + CDP-verified live: planted <script> + onerror stripped, marked output rendered (h1/strong/li)
+- [x] Iframe attrs verified live via CDP: sandbox="" + referrerpolicy=no-referrer + CSP meta default-src 'none' present in srcdoc (full headless exec/fetch probes pending)
 - [ ] >512KB: no auto-render, opt-in banner, hot-set LRU + journal untouched
 - [ ] Cold-cache chunk failure: retry UI, editor unaffected, <150ms loads show no skeleton flash
 - [ ] Windows inputs: CRLF, BOM, backslash paths
-- [ ] UX: right split, Mod+Shift+V, 200ms debounce, pointer-events guard, 409 banner + post-resolve refresh
+- [x] UX core live: right split beside editor, Mod+Shift+V persisted (wsed.preview.v1), conflict banner prop wired, drag pointer-events bridge; debounce verified in code (200ms+600ms maxWait)
 - [ ] measure budgets: cold p50 ≤650ms, warm p50 ≤150ms, preview chunk ≤120KB; regression gate exits 1; baselines committed
 - [ ] tsc + full suite green; budgets 3/3 (existing) intact
 

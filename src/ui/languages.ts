@@ -11,6 +11,13 @@ const loaders: Record<string, () => Promise<Extension>> = {
   css: () => import("@codemirror/lang-css").then((m) => m.css()),
   json: () => import("@codemirror/lang-json").then((m) => m.json()),
   markdown: () => import("@codemirror/lang-markdown").then((m) => m.markdown()),
+  // (M3 D7) pack completion — each dynamic import builds its own lazy chunk
+  python: () => import("@codemirror/lang-python").then((m) => m.python()),
+  xml: () => import("@codemirror/lang-xml").then((m) => m.xml()),
+  sql: () => import("@codemirror/lang-sql").then((m) => m.sql()),
+  rust: () => import("@codemirror/lang-rust").then((m) => m.rust()),
+  java: () => import("@codemirror/lang-java").then((m) => m.java()),
+  cpp: () => import("@codemirror/lang-cpp").then((m) => m.cpp()),
 };
 
 const EXT_MAP: Record<string, string> = {
@@ -26,6 +33,16 @@ const EXT_MAP: Record<string, string> = {
   json: "json",
   md: "markdown",
   markdown: "markdown",
+  py: "python",
+  xml: "xml",
+  sql: "sql",
+  rs: "rust",
+  java: "java",
+  c: "cpp",
+  h: "cpp",
+  cc: "cpp",
+  cpp: "cpp",
+  hpp: "cpp",
 };
 
 export function extLanguage(name: string): string | null {
@@ -33,8 +50,15 @@ export function extLanguage(name: string): string | null {
   return EXT_MAP[ext] ?? null;
 }
 
-export async function loadLanguage(id: string | null): Promise<Extension | null> {
+/** (M3 D6) files above this size load with NO parser/wrap/fold (plan.md Q3). */
+export const LARGE_FILE_BYTES = 5 * 1024 * 1024;
+
+export async function loadLanguage(
+  id: string | null,
+  sizeBytes: number | null = null,
+): Promise<Extension | null> {
   if (id === null) return null;
+  if (sizeBytes !== null && sizeBytes > LARGE_FILE_BYTES) return null;
   const loader = loaders[id];
   return loader === undefined ? null : loader();
 }

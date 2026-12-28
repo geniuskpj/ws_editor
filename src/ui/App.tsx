@@ -14,6 +14,9 @@ import {
 import { extLanguage, loadLanguage } from "./languages";
 import { RecoveryPanel } from "./recovery";
 import { TerminalDock } from "./terminal/dock";
+// (M3 D3-D5) preview pane — lazy-imports the marked/dompurify/hljs pipeline
+import { PreviewPane } from "./preview/pane";
+import { LARGE_FILE_BYTES } from "./languages";
 import type { RecoveryEntry } from "./recovery";
 import { loadState, saveState } from "./storage";
 import {
@@ -230,6 +233,12 @@ export function App() {
   const [bootNonce, setBootNonce] = useState(0); // re-run boot after a token change
   const [status, setStatus] = useState("ready");
   const [conflict, setConflict] = useState<ConflictState | null>(null);
+  // (M3 D5) preview pane: session-persisted once toggled ON; dragging bridges
+  // the tree/dock resize drags so the iframe never captures the pointer
+  const [previewOpen, setPreviewOpen] = useState(
+    () => localStorage.getItem('wsed.preview.v1') === 'on',
+  );
+  const [paneDragging, setPaneDragging] = useState(false);
   const [pendingClosePath, setPendingClosePath] = useState<string | null>(null);
   const [recoveryEntries, setRecoveryEntries] = useState<RecoveryEntry[]>([]);
   const [recoveryBusy, setRecoveryBusy] = useState<string | null>(null); // neon t2-1
@@ -240,6 +249,23 @@ export function App() {
   const [treeOpen, setTreeOpen] = useState(true);
   const [treeWidth, setTreeWidth] = useState(() => Number(localStorage.getItem('wsed.tree.w')) || 220); // (user: drag-resizable tree)
   const treeDrag = useRef<{ active: boolean; startX: number; startW: number } | null>(null);
+  // (M3 D5) Mod+Shift+V toggles the preview pane; ON state persists per session
+  const togglePreview = useCallback((): void => {
+    setPreviewOpen((v) => {
+      localStorage.setItem('wsed.preview.v1', v ? 'off' : 'on');
+      return !v;
+    });
+  }, []);
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent): void => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.key === 'v' || ev.key === 'V')) {
+        ev.preventDefault();
+        togglePreview();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [togglePreview]);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -1039,6 +1065,7 @@ return (
           if (ev.button !== 0 || !treeOpen) return;
           ev.preventDefault();
           treeDrag.current = { active: true, startX: ev.clientX, startW: treeWidth };
+          setPaneDragging(true); // (M3 D5) iframe pointer-events off during drags
           (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
         }}
         onPointerMove={(ev) => {
@@ -1050,6 +1077,7 @@ return (
         onPointerUp={(ev) => {
           if (treeDrag.current && treeDrag.current.active) {
             treeDrag.current = null;
+            setPaneDragging(false);
             localStorage.setItem('wsed.tree.w', String(treeWidth));
           }
         }}
@@ -1063,7 +1091,28 @@ return (
           onRefresh={() => handleRefresh()}
           onDirtyCloseAttempt={(p) => handleDirtyCloseAttempt(p)}
         />
-        <div class="editor-host" ref={hostRef} />
+        <div class="editor-row">
+          <div class="editor-host" ref={hostRef} />
+          {previewOpen && (() => {
+            const active = storeState.activePath;
+            const activeWid = storeState.activeWid;
+            const ext = active ? (active.split('.').pop() ?? '').toLowerCase() : '';
+            const kind = ext === 'md' || ext === 'markdown' ? 'markdown' : ext === 'html' || ext === 'htm' ? 'html' : null;
+            if (!active || !kind) return null;
+            const rec = buffers.record(activeWid, active);
+            return (
+              <PreviewPane
+                open={previewOpen}
+                kind={kind}
+                text={buffers.text(activeWid, active) ?? ''}
+                largeFile={rec !== undefined && rec.rawBytes > 512 * 1024}
+                dragging={paneDragging}
+                conflict={conflict !== null && conflict.path === active}
+                onClose={() => togglePreview()}
+              />
+            );
+          })()}
+        </div>
         {/* (planm2 D4) M2 terminal dock */}
         <TerminalDock />
         {recoveryEntries.length > 0 && !recoveryCollapsed && (
