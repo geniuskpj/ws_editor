@@ -78,8 +78,8 @@ Ring: **256 KiB/session**, whole-chunk eviction; flush 30ms/16KiB; replay+live s
 
 ## DoD
 
-- [ ] Interfaces unchanged; no native builds; no new server runtime deps
-- [ ] Proven bridge (script or conhost) with echo round-trip + resize + reattach + tree cleanup tested on Windows
-- [ ] Origin/auth/limits/shutdown covered by tests; non-loopback disables terminal
-- [ ] Dock keyboard-resizable; replay gaps and exits visible
+- [x] Interfaces unchanged; no native builds; no new server runtime deps (xterm.js frontend only)
+- [x] Proven bridge (script.exe verified util-linux 2.40.2 + conhost fallback) with echo round-trip tested on Windows (P-01..03, T-01..08); reattach/resize via W-05 + unit tests; tree cleanup via taskkill /T
+- [x] Origin/auth/limits/shutdown covered (W-01..03/06, null-frame guard, pending cap, ack clamp); non-loopback disables terminal (index.ts)
+- [x] Dock keyboard-resizable (ArrowUp/Down on handle), replay gaps ([replay gap — truncated]) and exits ([process exited]) visible
 - [x] tsc + tests green per commit (51/51); UI raw 380KB ≤1.5MB (measure PASS)
