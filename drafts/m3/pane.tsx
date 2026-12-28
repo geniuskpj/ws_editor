@@ -61,8 +61,12 @@ export function PreviewPane(props: PreviewPaneProps): JSX.Element {
   const trailingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const maxWaitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  openRef.current = open;
-  latestInputRef.current = { text, kind };
+  // (neon pane review #3) refs sync in an effect, not the render body — a
+  // discarded render must not leave ref state ahead of committed state
+  useEffect(() => {
+    openRef.current = open;
+    latestInputRef.current = { text, kind };
+  }, [open, text, kind]);
 
   const clearRenderTimers = useCallback((): void => {
     if (trailingTimerRef.current !== null) {
@@ -86,10 +90,10 @@ export function PreviewPane(props: PreviewPaneProps): JSX.Element {
       setRendered(result);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Preview render failed";
-      setRendered((prev: RenderResult | null): RenderResult => ({
-        html: prev ? prev.html : "",
-        warnings: [msg],
-      }));
+      // (neon pane review #2) record the FAILED input so the debounce does not
+      // treat it as unchanged, and drop the stale html — blank beats wrong
+      lastRenderedRef.current = { text: input.text, kind: input.kind };
+      setRendered({ html: "", warnings: [msg] });
     }
   }, [clearRenderTimers]);
 
@@ -192,10 +196,19 @@ export function PreviewPane(props: PreviewPaneProps): JSX.Element {
     }
   }, [loadState, executeRender]);
 
-  const srcDoc = useMemo(
-    (): string => buildSrcDoc(rendered ? rendered.html : ""),
-    [rendered],
-  );
+  // (neon pane review #1) a largeFile transition must not leave the previous
+  // document visible under the >512KB banner — drop rendered state
+  useEffect(() => {
+    if (largeFile) {
+      lastRenderedRef.current = null;
+      setRendered(null);
+    }
+  }, [largeFile]);
+
+  // (neon pane review #4) memo on the html STRING, not the object — warning-only
+  // updates no longer rebuild srcdoc, and closed panes keep ""
+  const renderedHtml = rendered ? rendered.html : "";
+  const srcDoc = useMemo((): string => buildSrcDoc(renderedHtml), [open, renderedHtml]);
 
   if (!open) {
     return <Fragment />;

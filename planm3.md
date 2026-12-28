@@ -79,7 +79,7 @@ preview · mermaid/diagram support · preview editing (read-only render only) ·
 
 | Order | File | Draft session |
 |---|---|---|
-| 1 | `drafts/m3/render.ts` (D2 — security core) | neon 2T: T1 full draft, T2 self-review |
+/\| 1 \| `drafts\/m3\/render.ts` \(D2 — security core\) \| neon draft 2T + neon REVIEW 2T (4 findings applied: isSupported fail-closed, RETURN_DOM pins, style attr, base64 data: URI) — SHIP-ready \|/
 | 2 | `drafts/m3/pane.tsx` (D3+D4) | neon 2T |
 | 3 | `drafts/m3/grammars.ts` + languages.ts diff (D1+D7) | neon 1-2T |
 | 4 | perf marks diff (D8) | agent (small, mechanical) |
