@@ -81,10 +81,12 @@ function taskkillTree(pid: number): void {
   // absolute System32 path — never PATH-searched (pi-web-ui prior art)
   const sysroot = process.env.SystemRoot ?? "C:\\Windows";
   try {
-    nodeSpawn(path.join(sysroot, "System32", "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], {
+    const tk = nodeSpawn(path.join(sysroot, "System32", "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], {
       windowsHide: true,
       stdio: "ignore",
     });
+    // (neon-loc #4) async ENOENT/EACCES bypass try/catch — swallow here
+    tk.on("error", () => {});
   } catch {
     /* best-effort tree cleanup (planm2 D1) */
   }
@@ -116,29 +118,44 @@ export class LocalSession implements TerminalSession {
     this.#child = child;
     this.#opts = opts;
     this.#spawnOpts = spawnOpts;
+    // (neon-loc #2) 'exit' fires before stdio drains — the 'close' event is
+    // the AFTER-drain signal; resolve the kill wait and mark closed there.
+    // 'error' ALSO resolves (an unhandled EPIPE otherwise hangs close() 5s).
     this.#exitWait = new Promise<void>((resolve) => {
-      child.on("exit", () => resolve());
+      child.on("close", () => resolve());
+      child.on("error", () => resolve());
     });
 
+    // (neon-loc #2) an unhandled stdin EPIPE crashes the process — register
+    // ONCE (fakes may lack .on → optional call)
+    child.stdin.on?.("error", () => {});
     child.stdout.on("data", (chunk: Buffer) => this.#onOutput(chunk));
     child.stderr.on("data", (chunk: Buffer) => this.#onOutput(chunk));
     child.on("error", (err: Error) => this.#setState("failed", err.message));
-    child.on("exit", (code) => {
+    child.on("close", (code) => {
       this.#flush();
       this.#setState("closed", `exit code ${code ?? "null"}`);
     });
     this.#setState("ready");
   }
 
+  #dead(): boolean {
+    return this.#closed || this.info.state === "closed" || this.info.state === "failed";
+  }
+
   write(data: string): void {
-    if (this.#closed || this.info.state === "closed") return;
-    this.#child.stdin.write(data, "utf8");
+    if (this.#dead()) return; // (neon-loc #2) failed sessions take no input
+    try {
+      this.#child.stdin.write(data, "utf8");
+    } catch {
+      /* dead pipe — the close/exit path reports it */
+    }
   }
 
   resize(cols: number, rows: number): void {
     // (planm2 D1 caveat) script(1)/ConPTY tiers expose no TIOCSWINSZ handle to
     // the server — resize re-applies stty through the shell input line
-    if (this.#closed || this.info.state === "closed") return;
+    if (this.#dead()) return;
     this.write(`stty cols ${Math.max(2, Math.floor(cols))} rows ${Math.max(1, Math.floor(rows))}\n`);
   }
 
@@ -166,19 +183,35 @@ export class LocalSession implements TerminalSession {
     return this.#ring.totalEver;
   }
 
+  #closePromise: Promise<void> | null = null; // (neon-loc #1) concurrent closes share one
+
   async close(): Promise<void> {
-    if (this.#closed) return;
+    // (neon-loc #1) a second close() must AWAIT the in-flight one, not return
+    // while the child is still dying
+    if (this.#closePromise !== null) return this.#closePromise;
     this.#closed = true;
     this.#setState("closed", "close requested");
     const pid = this.#child.pid;
+    // (neon-loc #4) taskkillImpl returns void — `?.() ?? taskkillTree()` ran
+    // BOTH; explicit branch. taskkillTree spawns async: attach an error guard.
     if (pid !== undefined) {
-      this.#opts.taskkillImpl?.(pid) ?? taskkillTree(pid);
+      if (this.#opts.taskkillImpl !== undefined) this.#opts.taskkillImpl(pid);
+      else taskkillTree(pid);
     } else {
       this.#child.kill();
     }
-    // bounded wait for the process tree to die (planm2 D1: 5 s)
-    await Promise.race([this.#exitWait, new Promise((r) => setTimeout(r, KILL_WAIT_MS))]);
-    this.#cleanup();
+    // bounded wait for the process tree to die (planm2 D1: 5 s) — the losing
+    // timer is cleared, not leaked (neon-loc #1)
+    this.#closePromise = new Promise<void>((resolve) => {
+      const killTimer = setTimeout(() => resolve(), KILL_WAIT_MS);
+      killTimer.unref?.();
+      void this.#exitWait.then(() => {
+        clearTimeout(killTimer);
+        this.#cleanup();
+        resolve();
+      });
+    });
+    return this.#closePromise;
   }
 
   #cleanup(): void {

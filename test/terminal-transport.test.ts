@@ -46,7 +46,10 @@ async function setup(attachTimeoutMs = 400) {
       children.push(c);
       return c;
     },
-    taskkillImpl: () => {},
+    taskkillImpl: (pid) => {
+      const c = children.find((x) => x.pid === pid);
+      c?.emit("close", 0, null); // real taskkill /T /F makes the child close
+    },
   };
   const hub = new LocalTerminal(opts);
   const { app } = createApp(cfg);
