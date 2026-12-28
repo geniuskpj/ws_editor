@@ -65,17 +65,29 @@ const forbidTags: readonly string[] = [
 
 const FORBID_ATTRS: readonly string[] = [
   "srcdoc", "formaction", "xlink:href", "srcset", "ping", // (ds review #6) srcset bypasses uriPolicy — deny
+  // (neon review #3) inline style attr denied: hljs themes come from the pane's
+  // own <style> tag, never through sanitize — kills CSS overlay spoofing
+  "style",
   "onerror", "onload", "onclick", "onmouseover", "onfocus", "onblur", "onsubmit", "oninput", "onchange",
 ];
 
-/** DOMPurify configuration enforcing strict tag, event-handler, and URI policies. */
-export const HOOKS_CFG: Config & { RETURN_TRUSTED_TYPE: false } = {
+/** DOMPurify configuration enforcing strict tag, event-handler, and URI policies.
+ *  (neon review #2) RETURN_DOM/RETURN_DOM_FRAGMENT pinned false so the string-
+ *  returning overload is selected under exactOptionalPropertyTypes. */
+export const HOOKS_CFG: Config & {
+  RETURN_DOM: false;
+  RETURN_DOM_FRAGMENT: false;
+  RETURN_TRUSTED_TYPE: false;
+} = {
   USE_PROFILES: { html: true },
   FORBID_TAGS: [...forbidTags],
   FORBID_ATTR: [...FORBID_ATTRS],
   ALLOW_UNKNOWN_PROTOCOLS: false,
   ALLOWED_URI_REGEXP:
-    /^(?:(?:https?|mailto):|data:image\/(?:png|jpeg|gif|webp)(?:;base64)?,|#|(?!\/\/|\\\\|\/\\|\\|[^/?#]*:))/i,
+    // (neon review #4) data:image requires base64 payload; relative URLs allowed
+    /^(?:(?:https?|mailto):|data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+|#|(?!\/\/|\\\\|\/\\|\\|[^/?#]*:))/i,
+  RETURN_DOM: false,
+  RETURN_DOM_FRAGMENT: false,
   RETURN_TRUSTED_TYPE: false,
 };
 
@@ -99,9 +111,10 @@ function uriPolicy(raw: string): boolean {
   const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
   if (schemeMatch) {
     const scheme = schemeMatch[1].toLowerCase();
-    if (scheme === "http" || scheme === "https") return /^https?:\/\/[^\\/\s]+/i.test(trimmed);
+    if (scheme === "http" || scheme === "https") return /^https?:\/\/[^\\/\s]+[^\s]*$/i.test(trimmed);
     if (scheme === "mailto") return /^mailto:[^\s]+$/i.test(trimmed);
-    if (scheme === "data") return /^data:image\/(?:png|jpeg|gif|webp)(?:;base64)?,/i.test(trimmed);
+    // (neon review #4) base64 payload required — no data:image/svg, no url-encoded
+    if (scheme === "data") return /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed);
     return false;
   }
   if (/^[^/?#]*:/.test(trimmed)) return false;
@@ -168,6 +181,9 @@ export function renderPreview(input: RenderInput): RenderResult {
   const ctx: RunContext = { warnings: [], strippedAttrs: 0 };
   activeRun = ctx;
   try {
+    // (neon review #1) fail-closed: DOMPurify without a DOM silently returns
+    // input UNsanitized — refuse to render instead of trusting it
+    if (!DOMPurify.isSupported) throw new Error("sanitizer unavailable");
     ensureSanitizeHooks();
     const rawHtml =
       input.kind === "markdown"
@@ -180,10 +196,12 @@ export function renderPreview(input: RenderInput): RenderResult {
     return { html, warnings: ctx.warnings };
   } catch (err: unknown) {    ctx.warnings.push(`preview parser error: ${errorMessage(err)}`);
     let html = FALLBACK_HTML;
-    try {
-      html = DOMPurify.sanitize(FALLBACK_HTML, HOOKS_CFG);
-    } catch {
-      html = FALLBACK_HTML;
+    if (DOMPurify.isSupported) {
+      try {
+        html = DOMPurify.sanitize(FALLBACK_HTML, HOOKS_CFG);
+      } catch {
+        html = FALLBACK_HTML;
+      }
     }
     return { html, warnings: ctx.warnings };
   } finally {
