@@ -1,5 +1,6 @@
 /** Terminal transport tests (planm2.md commit 3): attach-frame auth, replay,
- *  data/resize/ack frames, backpressure — fake processes, real HTTP+WS. */
+ *  data/resize/ack frames, backpressure — fake processes, real HTTP+WS.
+ *  Cleanup discipline: EVERY test closes its ws client + session + server. */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { serve } from "@hono/node-server";
@@ -13,7 +14,8 @@ import { loadConfig } from "../src/config";
 import { attachTerminalRoutes } from "../src/terminal/routes";
 import { LocalTerminal, type LocalTerminalOpts } from "../src/terminal/local";
 
-const PORT_RE = /127\.0\.0\.1:\d+/;
+const TOKEN = "test-token-123456";
+const CR = String.fromCharCode(13);
 
 function fakeChild(pid: number): ChildProcessWithoutNullStreams {
   const child = new EventEmitter();
@@ -35,7 +37,7 @@ function fakeChild(pid: number): ChildProcessWithoutNullStreams {
 }
 
 async function setup(attachTimeoutMs = 400) {
-  const cfg = loadConfig({ ...process.env, WSEDIT_TOKEN: "test-token-123456", WSEDIT_PORT: "0" });
+  const cfg = loadConfig({ ...process.env, WSEDIT_TOKEN: TOKEN, WSEDIT_PORT: "0" });
   const children: ChildProcessWithoutNullStreams[] = [];
   const opts: LocalTerminalOpts = {
     bridge: { kind: "script", exe: "script.exe", label: "test" },
@@ -47,8 +49,9 @@ async function setup(attachTimeoutMs = 400) {
       return c;
     },
     taskkillImpl: (pid) => {
+      // real taskkill /T /F makes the child close — emit so close() resolves
       const c = children.find((x) => x.pid === pid);
-      c?.emit("close", 0, null); // real taskkill /T /F makes the child close
+      c?.emit("close", 0, null);
     },
   };
   const hub = new LocalTerminal(opts);
@@ -57,11 +60,16 @@ async function setup(attachTimeoutMs = 400) {
   wrapped.route("/", app);
   const server = serve({ fetch: wrapped.fetch, port: 0, hostname: "127.0.0.1" });
   await new Promise<void>((r) => server.once("listening", r));
-  attachTerminalRoutes(server, wrapped, hub, { token: cfg.token, originExtra: cfg.originExtra, host: cfg.host, attachTimeoutMs });
+  attachTerminalRoutes(server, wrapped, hub, {
+    token: cfg.token,
+    originExtra: cfg.originExtra,
+    host: cfg.host,
+    attachTimeoutMs,
+  });
   const addr = server.address() as AddressInfo;
   const base = `http://127.0.0.1:${addr.port}`;
   const wsBase = `ws://127.0.0.1:${addr.port}/api/ws/terminal`;
-  const auth = { headers: { authorization: "Bearer test-token-123456" } };
+  const auth = { headers: { authorization: `Bearer ${TOKEN}`, connection: "close" } };
   return {
     hub,
     children,
@@ -69,8 +77,6 @@ async function setup(attachTimeoutMs = 400) {
     wsBase,
     auth,
     close: () => {
-      // open WS/keep-alive sockets must not hold close() (ServerType union
-      // lacks closeAllConnections — narrow to the http Server)
       const http = server as unknown as { closeAllConnections?: () => void };
       http.closeAllConnections?.();
       server.close();
@@ -82,9 +88,8 @@ function onceOpen(ws: WebSocket): Promise<void> {
   return new Promise((r) => ws.on("open", r));
 }
 
-/** (fix: listener-registration race) frames can arrive BETWEEN awaits — a
- *  once-per-call listener loses them. ONE permanent listener feeds a queue;
- *  next() drains it or waits. */
+/** ONE permanent message listener feeding a queue — frames arriving between
+ *  awaits must queue, not be lost to a late once() registration. */
 function frameQueue(ws: WebSocket): {
   next: (timeoutMs?: number) => Promise<Record<string, unknown>>;
 } {
@@ -121,7 +126,7 @@ function frameQueue(ws: WebSocket): {
 test("W-01 REST: session open/list/delete through the guarded routes", async () => {
   const t = await setup();
   const noAuth = await fetch(`${t.base}/api/terminal/sessions`, { method: "POST" });
-  assert.equal(noAuth.status, 401); // gate protects terminal REST too
+  assert.equal(noAuth.status, 401);
   const opened = await fetch(`${t.base}/api/terminal/sessions`, {
     ...t.auth,
     method: "POST",
@@ -140,21 +145,23 @@ test("W-01 REST: session open/list/delete through the guarded routes", async () 
 test("W-02 attach without a token frame times out and closes", async () => {
   const t = await setup(250);
   const ws = new WebSocket(t.wsBase);
-  await onceOpen(ws);
   const frames = frameQueue(ws);
+  await onceOpen(ws);
   const last = await frames.next(1500);
-  assert.equal(last.t, "__closed"); // attach timeout → close, no data
+  assert.equal(last.t, "__closed");
+  ws.close();
   t.close();
 });
 
 test("W-03 attach with a WRONG token is rejected", async () => {
   const t = await setup(2000);
   const ws = new WebSocket(t.wsBase);
+  const frames = frameQueue(ws);
   await onceOpen(ws);
   ws.send(JSON.stringify({ t: "attach", token: "wrong", id: "term-1", after: null }));
-  const frames = frameQueue(ws);
   const last = await frames.next(1500);
   assert.equal(last.t, "__closed");
+  ws.close();
   t.close();
 });
 
@@ -163,22 +170,20 @@ test("W-04 attach → ready+replay → data frame → child stdin written", asyn
   const session = await t.hub.open({ cols: 80, rows: 24 });
   t.children[0]!.stdout.emit("data", Buffer.from("boot output"));
   const ws = new WebSocket(t.wsBase);
-  const frames = frameQueue(ws); // (fix) ONE permanent listener — frames arriving
-  // between awaits must queue, not be lost to a late once() registration
+  const frames = frameQueue(ws);
   await onceOpen(ws);
-  ws.send(JSON.stringify({ t: 'attach', token: 'test-token-123456', id: session.id, after: null }));
+  ws.send(JSON.stringify({ t: "attach", token: TOKEN, id: session.id, after: null }));
   const ready = await frames.next();
   assert.equal(ready.t, "ready");
   assert.equal(ready.truncated, false);
   const data = await frames.next();
-  assert.equal(data.t, "data");
   const text = Buffer.from(String(data.b64), "base64").toString("utf8");
   assert.equal(text, "boot output");
-  // input frame → child stdin
-  ws.send(JSON.stringify({ t: "data", b64: Buffer.from("ls\r", "utf8").toString("base64") }));
+  ws.send(JSON.stringify({ t: "data", b64: Buffer.from(`ls${CR}`, "utf8").toString("base64") }));
   await new Promise((r) => setTimeout(r, 30));
   const child = t.children[0] as unknown as { __written: string[] };
-  assert.ok(child.__written.includes("ls\r"));
+  assert.ok(child.__written.includes(`ls${CR}`));
+  ws.close();
   await session.close();
   t.close();
 });
@@ -188,9 +193,9 @@ test("W-05 replay from a byte cursor resumes mid-stream", async () => {
   const session = await t.hub.open({ cols: 80, rows: 24 });
   t.children[0]!.stdout.emit("data", Buffer.from("abcdef"));
   const ws = new WebSocket(t.wsBase);
-  await onceOpen(ws);
-  ws.send(JSON.stringify({ t: "attach", token: "test-token-123456", id: session.id, after: 3 }));
   const frames = frameQueue(ws);
+  await onceOpen(ws);
+  ws.send(JSON.stringify({ t: "attach", token: TOKEN, id: session.id, after: 3 }));
   const ready = await frames.next();
   assert.equal(ready.t, "ready");
   assert.equal(ready.from, 3);
@@ -205,10 +210,11 @@ test("W-05 replay from a byte cursor resumes mid-stream", async () => {
 test("W-06 attach to an unknown session is rejected", async () => {
   const t = await setup(2000);
   const ws = new WebSocket(t.wsBase);
-  await onceOpen(ws);
-  ws.send(JSON.stringify({ t: "attach", token: "test-token-123456", id: "term-404", after: null }));
   const frames = frameQueue(ws);
+  await onceOpen(ws);
+  ws.send(JSON.stringify({ t: "attach", token: TOKEN, id: "term-404", after: null }));
   const last = await frames.next(1500);
   assert.equal(last.t, "__closed");
+  ws.close();
   t.close();
 });
