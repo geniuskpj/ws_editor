@@ -34,9 +34,10 @@ async function main(): Promise<void> {
   }
 
   const server = serve({ fetch: app.fetch, port: cfg.port, hostname: cfg.host }, (info: AddressInfo) => {
-    const tokenNote = cfg.tokenGenerated ? cfg.token : "(from WSEDIT_TOKEN)";
+    // (E7 follow-up) print the token unless the user set WSEDIT_TOKEN themselves
+    const tokenNote = cfg.tokenGenerated || cfg.tokenPersisted ? cfg.token : "(from WSEDIT_TOKEN)";
     log.info(`http://${cfg.host}:${info.port}/  workspace=${cfg.workspaceRoot}`);
-    log.info(`token=${tokenNote}${cfg.tokenGenerated ? "  (generated, loopback-only)" : ""}`);
+    log.info(`token=${tokenNote}${cfg.tokenGenerated ? "  (generated, stable across restarts)" : cfg.tokenPersisted ? "  (persisted, stable across restarts)" : ""}`);
   });
 
   const hub = attachEventsHub(server, workspace, { token: cfg.token, originExtra: cfg.originExtra });

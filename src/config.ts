@@ -1,4 +1,5 @@
 /** Runtime configuration (env-driven; plan.md — M0 scaffold). */
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { AppError } from "./shared/errors";
 import { isLoopbackHost } from "./shared/net";
@@ -8,6 +9,8 @@ export interface EditorConfig {
   host: string;
   token: string;
   tokenGenerated: boolean;
+  /** true when the token was restored from data/token (stable across restarts) */
+  tokenPersisted?: boolean;
   workspaceRoot: string;
   packaged: boolean;
   dev: boolean;
@@ -67,6 +70,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EditorConfig {
     throw new AppError(500, "config", "WSEDIT_TOKEN too short (min 16 chars)");
   }
   if (token === "") {
+    // (user review E7 follow-up) a REGENERATED token every restart invalidates
+    // the browser's saved token — persist the generated one to data/token and
+    // reuse it across restarts
+    const tokenFile = path.resolve(process.cwd(), "data", "token");
+    try {
+      const saved = readFileSync(tokenFile, "utf8").trim();
+      if (saved.length >= 16) {
+        return { port, host, token: saved, tokenGenerated: false, tokenPersisted: true, workspaceRoot, packaged, dev, originExtra };
+      }
+    } catch {
+      /* no persisted token yet — generate one below */
+    }
     if (!isLoopbackHost(host)) {
       throw new AppError(500, "config", "WSEDIT_TOKEN is required when WSEDIT_HOST is not loopback");
     }
@@ -80,7 +95,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EditorConfig {
     const pick = (): string => words[Math.floor(Math.random() * words.length)] ?? "x";
     const num = Math.floor(Math.random() * 100);
     token = `${pick()}-${pick()}-${pick()}-${pick()}-${String(num).padStart(2, "0")}`;
+    try {
+      mkdirSync(path.dirname(tokenFile), { recursive: true });
+      writeFileSync(tokenFile, token, "utf8"); // stable across restarts
+    } catch {
+      /* persistence is best-effort */
+    }
     tokenGenerated = true;
   }
-  return { port, host, token, tokenGenerated, workspaceRoot, packaged, dev, originExtra };
+  return { port, host, token, tokenGenerated, tokenPersisted: false, workspaceRoot, packaged, dev, originExtra };
 }
