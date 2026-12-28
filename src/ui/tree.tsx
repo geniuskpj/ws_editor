@@ -226,7 +226,7 @@ export function FileTree({
         if (e.key === "Escape" && menu) setMenu(null);
       }}
     >
-      {renderDir("", 0)}      {menu !== null && (
+      {renderDir(".", 0)}      {menu !== null && (
         <div
           class="tree-menu"
           role="menu"
