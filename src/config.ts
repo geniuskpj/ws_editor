@@ -1,5 +1,4 @@
 /** Runtime configuration (env-driven; plan.md — M0 scaffold). */
-import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { AppError } from "./shared/errors";
 import { isLoopbackHost } from "./shared/net";
@@ -71,7 +70,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EditorConfig {
     if (!isLoopbackHost(host)) {
       throw new AppError(500, "config", "WSEDIT_TOKEN is required when WSEDIT_HOST is not loopback");
     }
-    token = randomBytes(24).toString("base64url");
+    // (user review E7) a base64url blob is hostile to retype — a word-based
+    // token is human-friendly while staying long enough (>= 16 chars)
+    const words = [
+      "amber", "basil", "cedar", "delta", "ember", "fjord", "garnet", "hazel",
+      "indigo", "jasper", "koala", "lumen", "maple", "nova", "onyx", "pyre",
+      "quartz", "raven", "sage", "tide",
+    ];
+    const pick = (): string => words[Math.floor(Math.random() * words.length)] ?? "x";
+    const num = Math.floor(Math.random() * 100);
+    token = `${pick()}-${pick()}-${pick()}-${pick()}-${String(num).padStart(2, "0")}`;
     tokenGenerated = true;
   }
   return { port, host, token, tokenGenerated, workspaceRoot, packaged, dev, originExtra };

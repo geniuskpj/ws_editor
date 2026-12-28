@@ -236,6 +236,9 @@ export function App() {
   const [recoveryCollapsed, setRecoveryCollapsed] = useState(false); // (astra ux P1)
   const [stopArmed, setStopArmed] = useState(false); // (user request) two-step server stop
   const [treeRefresh, setTreeRefresh] = useState(0);  const [showHidden, setShowHidden] = useState(false);
+  // (user review E4/E6) collapsible tree pane + settings dialog
+  const [treeOpen, setTreeOpen] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -294,7 +297,18 @@ export function App() {
 
       const rawBytes = byteLength(text);
       buffers.markDirty(wid, activePath, text);
-      store.update((s: StoreState) => markDirty(s, wid, activePath, rawBytes));
+      // (user review B7) undo/rollback back to the SAVED text is CLEAN — the
+      // store tab flag follows the buffer's dirty state instead of always
+      // marking dirty
+      const rec = buffers.record(wid, activePath);
+      if (rec !== undefined && !rec.dirty) {
+        const meta = fileMetaCache.get(tabKey(wid, activePath));
+        store.update((s: StoreState) =>
+          markSaved(s, wid, activePath, meta?.mtimeMs ?? rec.mtimeBase, meta?.size ?? rec.sizeBase),
+        );
+      } else {
+        store.update((s: StoreState) => markDirty(s, wid, activePath, rawBytes));
+      }
 
       scheduleEviction();
     },
@@ -444,6 +458,7 @@ export function App() {
     }
     setSessionOpen(false);
     setBootNonce((n) => n + 1); // re-fetch the recovery list with the new token
+    setTreeRefresh((n) => n + 1); // (user review B1) reload the file tree too — no manual refresh
     setStatus("connecting…");
   }, [tokenDraft]);
 
@@ -865,13 +880,15 @@ return (
     <header>
       {/* (astra ux P0) three zones: session | document | status */}
       <div class="session-zone">
+        <button type='button' class='tree-toggle' title='toggle file tree' aria-label='toggle file tree' onClick={() => setTreeOpen((v) => !v)}>{treeOpen ? '◧ tree' : '☰ tree'}</button>
+        <button type='button' class='session-btn' title='settings' onClick={() => setSettingsOpen(true)}>⚙</button>
         <button
-          type="button"
-          class={status.includes("401") || status.includes("unauthorized") ? "session-btn warn" : "session-btn"}
-          title="replace the bearer token for this origin"
+          type='button'
+          class={status.includes('401') || status.includes('unauthorized') ? 'session-btn warn' : 'session-btn'}
+          title='replace the bearer token for this origin'
           onClick={() => setSessionOpen(true)}
         >
-          {status.includes("401") || status.includes("unauthorized") ? "⚠ session" : "session"}
+          {status.includes('401') || status.includes('unauthorized') ? '⚠ session' : 'session'}
         </button>
         {/* (user request) remote stop — two-step inline confirm, then POST the
             gated /api/server/shutdown; the dev runner exits with the server */}
@@ -943,38 +960,76 @@ return (
         </div>
       </div>
     )}
-    {conflict !== null && (
-      <div
-        class="conflict-bar"
-        role="alertdialog"
-        aria-label={`save conflict: ${conflict.path}`}
+{/* Header controls (E4 tree toggle + E6 settings gear) */}
+<button
+  type="button"
+  class="tree-toggle"
+  aria-label={!treeOpen ? "Show file tree" : "Hide file tree"}
+  aria-expanded={!!treeOpen}  title={!treeOpen ? "Show file tree" : "Hide file tree"}
+  onClick={() => setTreeOpen((v) => !v)}
+>
+  {!treeOpen ? "▸" : "▾"}
+</button>
+
+<button
+  type="button"
+  class="tree-toggle"
+  aria-label="Settings"
+  title="Settings"
+  onClick={() => setSettingsOpen(true)}
+>
+  ⚙
+</button>
+
+{/* Settings dialog (E6) */}
+{settingsOpen && (  <div
+    class="session-overlay"
+    onClick={(e) => {
+      if (e.target === e.currentTarget) setSettingsOpen(false);
+    }}
+  >
+    <div class="session-dialog" role="dialog" aria-modal="true" aria-label="Settings">
+      <h2>Settings</h2>
+      <label class="settings-row">
+        <input
+          type="checkbox"
+          checked={showHidden}
+          onChange={(e) => setShowHidden(e.currentTarget.checked)}
+        />
+        <span>Show hidden files in tree</span>
+      </label>
+      <label class="settings-row">
+        <span>Token</span>
+        <input
+          type="password"
+          value={tokenDraft}
+          placeholder="bearer token (this origin)"
+          onInput={(e) => setTokenDraft(e.currentTarget.value)}
+          onBlur={() => {
+            saveState({ token: tokenDraft.trim() });
+            setBootNonce((n) => n + 1);
+            setTreeRefresh((n) => n + 1);
+            setStatus("token saved");
+          }}
+        />
+      </label>
+      <p class="session-hint">
+        build{" "}
+        {document.querySelector('meta[name="app-build"]')?.getAttribute("content") ??
+          "unknown"}{" "}
+        · origin: {location.host}
+      </p>
+      <button
+        type="button"
+        class="session-connect"
+        onClick={() => setSettingsOpen(false)}
       >
-        {/* (neon-std3 #2) the two banners can stack — label them for AT users */}
-        <span>{conflict.message}</span>
-        <button type="button" onClick={() => void openFileAtPath(conflict.path, true)}>
-          Reload
-        </button>
-        <button type="button" onClick={() => void save(true, conflict.path)}>
-          Overwrite
-        </button>
-        <button type="button" onClick={() => setConflict(null)}>
-          Cancel
-        </button>
-      </div>
-    )}
-    {pendingClosePath !== null && (
-      <div class="conflict-bar" role="alertdialog" aria-label={`confirm close: ${pendingClosePath}`}>
-        <span>unsaved changes in {pendingClosePath}</span>
-        <button type="button" onClick={() => closeTabByPath(pendingClosePath)}>
-          Confirm close
-        </button>
-        <button type="button" onClick={() => setPendingClosePath(null)}>
-          Cancel
-        </button>
-      </div>
-    )}
+        Close      </button>
+    </div>
+  </div>
+)}
     <div class="main-split">
-      <aside class="filetree">
+      <aside class={treeOpen ? "filetree" : "filetree filetree-collapsed"}>
         <FileTree
           onOpenFile={(p) => void openFileAtPath(p)}
           refreshSignal={treeRefresh}

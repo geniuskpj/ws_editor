@@ -67,6 +67,7 @@ tokenRef.current = token;
     let reconnectAttempts = 0;
     let reconnectTimer: number | null = null;
     let rafId: number | null = null;
+    let resizeSendTimer: number | null = null; // (user review B3) trailing resize debounce
     let ws: WebSocket | null = null;
     let observer: ResizeObserver | null = null;
     let term: import("@xterm/xterm").Terminal | null = null;
@@ -83,23 +84,35 @@ tokenRef.current = token;
       return true;
     };
 
+    // (user review B3) resize → stty lines are VISIBLE shell input; a drag
+    // would spam them. fit continuously (visual), but SEND the frame only
+    // after 250ms of settle (trailing debounce).
     const scheduleResize = () => {
       if (disposed || rafId !== null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
         if (disposed || !fit || !term) return;
         fit.fit();
-        const { cols, rows } = term;        if (
-          cols >= 2 &&
-          cols <= 500 &&
-          rows >= 1 &&
-          rows <= 200 &&
-          (cols !== lastSentCols || rows !== lastSentRows) &&
-          sendFrame({ t: "resize", cols, rows })
-        ) {
-          lastSentCols = cols;
-          lastSentRows = rows;
-        }
+        // (user review B3) arm a trailing debounce — the frame is sent once
+        // 250ms after the LAST resize event, so a dock drag sends ONE stty
+        if (resizeSendTimer !== null) window.clearTimeout(resizeSendTimer);
+        resizeSendTimer = window.setTimeout(() => {
+          resizeSendTimer = null;
+          if (disposed || !term) return;
+          const { cols, rows } = term;
+          if (
+            cols >= 2 &&
+            cols <= 500 &&
+            rows >= 1 &&
+            rows <= 200 &&
+            (cols !== lastSentCols || rows !== lastSentRows)
+          ) {
+            if (sendFrame({ t: "resize", cols, rows })) {
+              lastSentCols = cols;
+              lastSentRows = rows;
+            }
+          }
+        }, 250);
       });
     };
 
@@ -226,8 +239,23 @@ tokenRef.current = token;
         convertEol: false,
       });
 
-      fit = new FitAddon();      term.loadAddon(fit);
+      fit = new FitAddon();
+      term.loadAddon(fit);
       term.open(host);
+      // (user review B5) Ctrl+C copies the selection; Ctrl+V pastes
+      const t = term;
+      t.attachCustomKeyEventHandler((ev) => {
+        if (ev.type !== 'keydown') return true;
+        if (ev.ctrlKey && !ev.shiftKey && (ev.key === 'c' || ev.key === 'C') && t.hasSelection()) {
+          void navigator.clipboard.writeText(t.getSelection());
+          return false;
+        }
+        if (ev.ctrlKey && (ev.key === 'v' || ev.key === 'V')) {
+          void navigator.clipboard.readText().then((text) => t.paste(text));
+          return false;
+        }
+        return true;
+      });
 
       observer = new ResizeObserver(() => {
         scheduleResize();
@@ -248,6 +276,7 @@ tokenRef.current = token;
         rafId = null;      }
       window.removeEventListener("resize", scheduleResize);
       observer?.disconnect();
+      if (resizeSendTimer !== null) window.clearTimeout(resizeSendTimer);
       onDataDisposable?.dispose();
       ws?.close();
       term?.dispose();

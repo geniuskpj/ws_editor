@@ -63,6 +63,8 @@ export function FileTree({
   const expandedRef = useRef<Set<string>>(expanded);
   expandedRef.current = expanded;
   const seqByDir = useRef(new Map<string, number>()); // (ds A2 #1) stale-response guard
+  // (user review E1) right-click context menu state
+  const [menu, setMenu] = useState<{ x: number; y: number; path: string; isDir: boolean } | null>(null);
 
   const loadDir = useCallback(async (dirPath: string): Promise<void> => {
     const seq = (seqByDir.current.get(dirPath) ?? 0) + 1; // (ds A2 #1)
@@ -153,31 +155,34 @@ export function FileTree({
       }
     },
     [childrenByDir, loadDir],
-  );  const renderDir = (dirPath: string, depth: number): JSX.Element[] => {
-    // (neon-small #1) load errors were updated into state but never rendered —
-    // failures showed a silently empty/stale tree
+  );
+  const renderDir = (dirPath: string, depth: number): JSX.Element[] => {
     const error = errorByDir[dirPath];
     if (error !== undefined) {
       return [
-        <div key={`${dirPath}:error`} role="alert" style={{ paddingLeft: `${depth * 14}px`, color: "#e06c75" }}>
+        <div
+          key={`${dirPath}:error`}
+          role="alert"
+          style={{ paddingLeft: `${depth * 14}px`, color: "#e06c75" }}
+        >
           {`load failed: ${error}`}
         </div>,
-      ];
-    }
+      ];    }
+
     const entries = childrenByDir[dirPath];
     if (!entries) return [];
 
     const out: JSX.Element[] = [];
     for (const entry of entries) {
       if (!showHidden && entry.name.startsWith(".")) continue;
-      const fullPath = joinPath(dirPath, entry.name);      const isDir = entry.kind === "directory";
+      const fullPath = joinPath(dirPath, entry.name);
+      const isDir = entry.kind === "directory";
       const isOpen = isDir && expanded.has(fullPath);
-      const glyph = isDir ? (isOpen ? "▾" : "▸") : "📄";
+      const glyph = isDir ? (isOpen ? "▾" : "▸") : "";
 
       out.push(
         <div
-          key={fullPath}
-          role="treeitem"
+          key={fullPath}          role="treeitem"
           aria-expanded={isDir ? isOpen : undefined}
           style={{
             paddingLeft: `${depth * 14}px`,
@@ -186,34 +191,20 @@ export function FileTree({
             display: "flex",
             alignItems: "center",
             gap: "4px",
+            fontWeight: isDir ? 600 : 400,
+            color: isDir ? "#c9d2e0" : "#a7aeb8",
           }}
           onClick={() => (isDir ? toggleDir(fullPath) : onOpenFile(fullPath))}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setMenu({ x: e.clientX, y: e.clientY, path: fullPath, isDir });
+          }}
         >
-          <span>{glyph}</span> <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>{entry.name}</span>
-          {/* (planm1 §7) inline rename/delete — stopPropagation so the row click
-              doesn't open/toggle; confirm() guards the destructive delete */}
-          <button
-            type="button"
-            title={`rename ${entry.name}`}
-            style={{ border: "none", background: "transparent", cursor: "pointer", padding: "0 2px", color: "#8b93a1" }}
-            onClick={(e) => {
-              e.stopPropagation();
-              void renameFile(fullPath);
-            }}
-          >
-            {"✎"}
-          </button>
-          <button
-            type="button"
-            title={`delete ${entry.name}`}
-            style={{ border: "none", background: "transparent", cursor: "pointer", padding: "0 2px", color: "#8b93a1" }}
-            onClick={(e) => {
-              e.stopPropagation();
-              void deleteFile(fullPath);
-            }}
-          >
-            {"×"}
-          </button>
+          <span style={{ width: "12px", flexShrink: 0 }}>{glyph}</span>
+          <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>
+            {entry.name}
+          </span>
         </div>,
       );
 
@@ -221,11 +212,67 @@ export function FileTree({
         out.push(...renderDir(fullPath, depth + 1));
       }
     }
-    return out;
-  };
+    return out;  };
 
-  // DEBUG-LATER: add loading indicator, keyboard navigation, and active-file highlight
-  return <div role="tree">{renderDir(".", 0)}</div>;
+  return (
+    <div
+      class="filetree-root"
+      role="tree"
+      tabIndex={-1}
+      onMouseDown={() => {
+        if (menu) setMenu(null);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && menu) setMenu(null);
+      }}
+    >
+      {renderDir("", 0)}      {menu !== null && (
+        <div
+          class="tree-menu"
+          role="menu"
+          style={{ left: `${menu.x}px`, top: `${menu.y}px` }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"            role="menuitem"
+            onClick={() => {
+              const target = menu;
+              setMenu(null);
+              if (target.isDir) {
+                toggleDir(target.path);
+              } else {
+                onOpenFile(target.path);
+              }
+            }}
+          >
+            Open
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const targetPath = menu.path;
+              setMenu(null);
+              void renameFile(targetPath);
+            }}
+          >
+            Rename
+          </button>
+          <button            type="button"
+            role="menuitem"
+            class="danger"
+            onClick={() => {
+              const targetPath = menu.path;
+              setMenu(null);
+              void deleteFile(targetPath);
+            }}
+          >
+            Delete
+          </button>
+        </div>
+      )}
+    </div>
+  );
   // (neon-small #3, deferred) seqByDir/childrenByDir grow per visited dir —
   // bounded by an editor session's directory count; prune when dirs are removed
 }

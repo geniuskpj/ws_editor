@@ -404,3 +404,170 @@ button:hover { border-color: var(--accent); }
 .term-host { position: absolute; inset: 0; }
 .term-host .xterm { height: 100%; }
 .terminal-unavailable { padding: 12px; color: #8b93a1; font-size: 12px; }
+
+/* (user review E1) tree context menu */
+.tree-menu {
+  position: fixed;
+  z-index: 20;
+  background: #1c2027;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  min-width: 130px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+}
+.tree-menu button {
+  background: transparent;
+  border: none;
+  color: var(--fg);
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.tree-menu button:hover { background: #243040; }
+.tree-menu .tree-menu-danger { color: #e06c75; }
+.tree-menu .tree-menu-danger:hover { background: rgba(224, 108, 117, 0.15); }
+
+/* (user review E5) distinct pane tones for visibility */
+.filetree { background: #101318; }
+.tabs { background: #171b21; }
+.terminal-dock { background: #0f1216; }
+
+/* (user review E4) collapsible tree */
+.filetree-collapsed { display: none; }
+.tree-toggle {
+  border: none;
+  background: transparent;
+  color: #8b93a1;
+  cursor: pointer;
+  font-size: 14px;
+  padding: 0 2px;
+}
+.tree-toggle:hover { color: var(--accent); }
+
+/* (user review E6) settings dialog rows */
+.settings-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--fg);
+}
+.settings-row input[type="password"] {
+  flex: 1;
+  background: #0f1114;
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font: inherit;
+}
+
+/* (neon ui draft) additions */
+/* E5: Distinct subtle pane backgrounds */
+.filetree {
+  background: #101318;
+}
+
+
+/* E4: Collapsible file tree */
+.tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  background: transparent;
+  color: var(--fg, #d6dbe0);
+  border: 1px solid var(--border, #2a2f38);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+
+.tree-toggle:focus-visible {
+  outline: 2px solid var(--accent, #4aa3ff);
+  outline-offset: 1px;
+}
+
+
+/* E1: File tree context menu */
+.tree-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 140px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: #1b1f27;
+  color: var(--fg, #d6dbe0);
+  border: 1px solid var(--border, #2a2f38);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+
+.tree-menu button {
+  width: 100%;
+  padding: 6px 10px;
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  border: none;
+  border-radius: 4px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+
+.tree-menu button:hover,
+.tree-menu button:focus-visible {
+  background: #272d38;
+  outline: none;
+}
+
+
+.tree-menu button.danger {
+  color: #e06c75;
+}
+
+
+.tree-menu button.danger:hover,
+.tree-menu button.danger:focus-visible {
+  background: rgba(224, 108, 117, 0.16);
+}
+
+
+/* E6: Settings dialog rows */
+.settings-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  font-size: 13px;
+  color: var(--fg, #d6dbe0);
+}
+.settings-row input[type="password"],
+.settings-row input[type="text"] {
+  flex: 1;
+  padding: 6px 8px;
+  background: #101318;
+  color: var(--fg, #d6dbe0);
+  border: 1px solid var(--border, #2a2f38);
+  border-radius: 4px;
+}
+
+
+.settings-row input:focus-visible {
+  outline: 2px solid var(--accent, #4aa3ff);  outline-offset: 1px;
+}
+
+
+/* Terminal dock handle focus ring */
+.dock-handle:focus-visible {  outline: 2px solid var(--accent, #4aa3ff);
+  outline-offset: -2px;
+}

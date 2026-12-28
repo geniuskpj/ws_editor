@@ -141,7 +141,6 @@ export function attachTerminalRoutes(
     attachTimer.unref?.();
 
     const send = (frame: object): void => {
-      console.error("[dbg] send t=" + JSON.stringify(frame).slice(0, 40) + " readyState=" + client.readyState);
       if (client.readyState !== WebSocket.OPEN) return;
       client.send(JSON.stringify(frame));
     };

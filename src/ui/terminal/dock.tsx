@@ -12,7 +12,7 @@ interface SessionItem {
 }
 
 const HEIGHT_STORAGE_KEY = "wsed.dock.h";
-const DEFAULT_HEIGHT = 240;
+const DEFAULT_HEIGHT = Math.max(240, Math.round(window.innerHeight * 0.35)); // (user review B4) nano needs room
 const MIN_HEIGHT = 120;
 const KEYBOARD_STEP = 24;function readAuthToken(): string {
   try {
