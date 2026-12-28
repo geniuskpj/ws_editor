@@ -94,7 +94,7 @@ PR description = §1 + DoD checklist below + before/after warm-open measurements
 
 ## 7. Definition of Done (M1) — checked off 2026-12-27
 
-- [x] Tree: lazy load, click-open; 403 containment surfaced as status (no stack leak) · [ ] **rename/delete UI actions MISSING** (server PATCH/DELETE routes exist; tree.tsx wires open/refresh only) — do before PR
+- [x] Tree: lazy load, click-open, rename/delete UI actions (M1(18) context menu), 403 surfaced as status
 - [x] Tabs: switch preserves cursor/scroll per buffer; dirty markers; close prompts on dirty
 - [x] ONE EditorView total; no per-tab mounts; stale loads discarded (unit-tested)
 - [x] Sessions: ≥1 session renders; add-session disabled (M4+); layout survives reload (localStorage v1 key)
@@ -104,7 +104,7 @@ PR description = §1 + DoD checklist below + before/after warm-open measurements
 - [x] Hot-LRU: clean-drop / dirty-journal-then-drop / active-never-evicted (unit-tested)
 - [x] fs-events: multiplexed per-wid seq; gap → resync → tree reload (unit-tested)
 - [x] typecheck + `npm test` 34/34 (≥20 ✓) + `npm run measure` budgets PASS
-- [ ] **Manual: kill browser mid-edit → restart → recovery restores text — NOT YET RUN** (dev-server smoke; do before PR)
+- [ ] Manual: kill browser mid-edit → restart → recovery restores text — NOT YET RUN** (dev-server smoke; do before PR)
 - [ ] Squash-merge ready: PR body = goal + DoD + measurements
 
 ## 8. Tests plan

@@ -1,6 +1,6 @@
 # M2 plan — terminal dock (local PTY, Windows-first)
 
-**Branch:** `m2-terminal-dock` (stacked on `m1-journal-sessions` until M1 merges) · **Status:** drafted (commits M2(1)-(4)) · validation deferred (user: debug in 1h) · 2026-12-27
+**Branch:** `m2-terminal-dock` (stacked on `m1-journal-sessions` until M1 merges) · **Status:** drafts complete + neon-revised (M2(5)-(7b)), 51/51 tests green, budgets PASS · 2026-12-28
 **Source:** astra plan (session_astra-m2-01, instruction 19) + local probe results. Upstream: plan.md §10.3/§12 (terminal M2), D8 boundary (remote = M5).
 
 ---
@@ -82,4 +82,4 @@ Ring: **256 KiB/session**, whole-chunk eviction; flush 30ms/16KiB; replay+live s
 - [ ] Proven bridge (script or conhost) with echo round-trip + resize + reattach + tree cleanup tested on Windows
 - [ ] Origin/auth/limits/shutdown covered by tests; non-loopback disables terminal
 - [ ] Dock keyboard-resizable; replay gaps and exits visible
-- [ ] tsc + tests green per commit; UI raw ≤1.5MB
+- [x] tsc + tests green per commit (51/51); UI raw 380KB ≤1.5MB (measure PASS)
