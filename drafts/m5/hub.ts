@@ -336,6 +336,7 @@ export class TerminalHub {
       state: "opening" as TerminalState,
       unsub: undefined,
       tombstoneTimer: undefined,
+      pendingClose: undefined, // (astra turn-3 catch) required field, register() literal missed it
     };
     this.registry.set(id, entry);
     const maybeUnsub = session.onState((nextState: TerminalState) => {

@@ -58,3 +58,15 @@ Reviews: neon 3-4T sessions (critique → minimal fixes → verdict). Transcript
   cap accounting, closePromise-before-transition, close-during-open chaining).
 - Remaining for wiring: sshSession F3-type judgment (ssh2 v1 (key,cb) form is
   official); adapter part-2 focused pass at M4(5).
+
+## M5 wiring drafts (2026-12-29, later)
+- hub.ts register() literal missing `pendingClose` (astra turn-3 catch) — fixed.
+- `drafts/m5/routes.diff.md` + `index.diff.md` (D3, mechanical): backend frame
+  field, HubError→http mapping, TerminalHub construction with ssh/agent
+  placeholders, DUAL dispose (hub.dispose() does NOT dispose local — astra
+  guidance; both calls stay in the shutdown path).
+- `drafts/m5/dock.diff.md` (D4, astra-guided): DockProps gains sshTargets,
+  backend picker (select value `ssh:<wid>` is UI-only, never sent as backend),
+  POST shape (backend+wid only for ssh selections), tab backend tag, per-backend
+  resize debounce (local 600ms / ssh+agent 200ms), exit-note distinction.
+- M5 draft set COMPLETE: 3 core modules (double-reviewed) + 3 wiring diffs.
