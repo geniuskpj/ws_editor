@@ -43,8 +43,27 @@ export class ConnectError extends Error {
   }
 }
 
+/** SFTP surface the workspace adapter consumes (M4(4)/(5)). All methods are
+ *  promisified ssh2 SFTP wrappers; errors carry sftp {code}s. */
+export interface SftpHandle {
+  read(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number }>;
+  fstat(): Promise<{ size: number; mtime: number; isDirectory(): boolean; isSymbolicLink(): boolean }>;
+  close(): Promise<void>;
+}
+
 export interface SftpLike {
   readdir(path: string): Promise<unknown>;
+  stat(path: string): Promise<{ size: number; mtime: number; isDirectory(): boolean; isSymbolicLink(): boolean }>;
+  lstat(path: string): Promise<{ size: number; mtime: number; isDirectory(): boolean; isSymbolicLink(): boolean }>;
+  open(path: string, flags: string): Promise<SftpHandle>;
+  mkdir(path: string): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
+  unlink(path: string): Promise<void>;
+  rmdir(path: string): Promise<void>;
+  writeFile(path: string, data: Buffer): Promise<void>;
+  realpath(path: string): Promise<string>;
+  ext_openssh_rename?(from: string, to: string): Promise<void>;
+  ext_openssh_fsync?(path: string): Promise<void>;
 }
 
 export interface RawSftpLike {
@@ -161,6 +180,12 @@ function wrapSftp(raw: RawSftpLike, onUse: () => void, ops: { inflight: number }
       onUse();
     });
   };
+  // (M4(4) note) the adapter consumes the FULL SftpLike — the real ssh2 SFTP
+  // wrapper (promisifying every method + tracked()) lands with the adapter
+  // wiring; the manager exposes the readdir path for its own tests.
+  const stub = (name: string): never => {
+    throw new Error(`SftpLike.${name}: available on the real ssh2 wrapper (M4(4) wiring)`);
+  };
   return {
     readdir(path: string): Promise<unknown> {
       return tracked(new Promise((resolve, reject) => {
@@ -176,6 +201,15 @@ function wrapSftp(raw: RawSftpLike, onUse: () => void, ops: { inflight: number }
         }
       }));
     },
+    stat: () => Promise.reject(stub("stat")),
+    lstat: () => Promise.reject(stub("lstat")),
+    open: () => Promise.reject(stub("open")),
+    mkdir: () => Promise.reject(stub("mkdir")),
+    rename: () => Promise.reject(stub("rename")),
+    unlink: () => Promise.reject(stub("unlink")),
+    rmdir: () => Promise.reject(stub("rmdir")),
+    writeFile: () => Promise.reject(stub("writeFile")),
+    realpath: () => Promise.reject(stub("realpath")),
   };
 }
 

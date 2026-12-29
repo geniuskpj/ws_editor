@@ -145,18 +145,40 @@ export class SftpWorkspaceAdapter implements WorkspaceAdapter {
     const target = this.validatePath(p);
     const sftp = await this.getSftp();
     try {
-      const st = await sftp.stat(target);
+      // (critique F1) lstat + symlink refusal — read() must never follow a
+      // symlink out of the workspace root
+      const st = await sftp.lstat(target);
+      if (st.isSymbolicLink()) {
+        throw new RemoteError("symlink-target", 403, `Refusing to read symlink: ${this.relLabel(target)}`);
+      }
       if (st.size > MAX_READ_BYTES) {
         throw new RemoteError("too-large", 413, `File exceeds 30MB limit: ${this.relLabel(target)}`);
       }
-      const buf = await sftp.readFile(target);
-      if (buf.byteLength > MAX_READ_BYTES) {
-        throw new RemoteError("too-large", 413, `File exceeds 30MB limit: ${this.relLabel(target)}`);
+      // (critique F2) readFile has no bound — a file that grows between the
+      // stat and the read would OOM. Open a handle, read at most MAX+1, abort
+      // if anything beyond MAX arrived.
+      const fh = await sftp.open(target, "r");
+      try {
+        const out = Buffer.allocUnsafe(Math.min(st.size, MAX_READ_BYTES));
+        let read = 0;
+        while (read < out.byteLength) {
+          const { bytesRead } = await fh.read(out, read, out.byteLength - read, read);
+          if (bytesRead === 0) break;
+          read += bytesRead;
+        }
+        if (read > MAX_READ_BYTES) {
+          throw new RemoteError("too-large", 413, `File exceeds 30MB limit: ${this.relLabel(target)}`);
+        }
+        const finalStat = await fh.fstat();
+        const finalSize = finalStat.size;
+        if (finalSize > MAX_READ_BYTES) {
+          throw new RemoteError("too-large", 413, `File exceeds 30MB limit: ${this.relLabel(target)}`);
+        }
+        this.recordSeen(target, finalStat.mtime, read, true);
+        return new Uint8Array(out.subarray(0, read));
+      } finally {
+        await fh.close().catch(() => {});
       }
-      this.recordSeen(target, st.mtime, buf.byteLength, true);
-      const out = new Uint8Array(buf.byteLength);
-      out.set(buf);
-      return out;
     } catch (err) {
       throw this.toRemoteError(err, "read-failed", 500, target);
     }
@@ -169,6 +191,21 @@ export class SftpWorkspaceAdapter implements WorkspaceAdapter {
    */
   async write(p: string, data: Uint8Array, expectedMtimeMs?: number): Promise<WriteResult> {
     const target = this.validatePath(p);
+    try {
+      return await this.writeInner(target, data, expectedMtimeMs);
+    } catch (err) {
+      // (critique F5) pre-try errors (getSftp/lstat) must map through
+      // RemoteError like everything else — no raw ssh2 paths leak
+      if (err instanceof RemoteError) throw err;
+      throw this.toRemoteError(err, "write-failed", 500, target);
+    }
+  }
+
+  private async writeInner(
+    target: string,
+    data: Uint8Array,
+    expectedMtimeMs?: number,
+  ): Promise<WriteResult> {
     const sftp = await this.getSftp();
     const existing = await this.lstatOrNull(sftp, target);
     if (existing?.isSymbolicLink()) {
@@ -181,17 +218,19 @@ export class SftpWorkspaceAdapter implements WorkspaceAdapter {
       if (!existing) {
         throw new RemoteError("conflict", 409, `File missing on conflict check: ${this.relLabel(target)}`);
       }
+      // (critique F3) conflict = open-time base vs CURRENT remote stat ONLY
+      // (1s mtime resolution — never compare client/server clocks); the
+      // lastSeen cache is advisory, never the conflict source
       const expectedSec = Math.floor(expectedMtimeMs / 1000);
-      const seen = this.lastSeen.get(target);
-      const sizeMismatch = seen !== undefined && seen.mtimeSec === expectedSec && existing.size !== seen.size;
-      if (Math.floor(existing.mtime / 1000) !== expectedSec || sizeMismatch) {
+      if (Math.floor(existing.mtime / 1000) !== expectedSec) {
         throw new RemoteError("conflict", 409, `Remote modification conflict: ${this.relLabel(target)}`);
       }
     }
 
+    // (critique F5) 64-bit random suffix — 3 bytes collides under concurrency
     const tempPath = posixPath.join(
       posixPath.dirname(target),
-      `.wstmp-${this.now()}-${randomBytes(3).toString("hex")}`,
+      `.wstmp-${this.now()}-${randomBytes(8).toString("hex")}`,
     );
     const payload = Buffer.allocUnsafe(data.byteLength);
     payload.set(data);
@@ -210,6 +249,17 @@ export class SftpWorkspaceAdapter implements WorkspaceAdapter {
         }
       }
 
+      // (critique F3) TOCTOU guard: re-lstat the target IMMEDIATELY before the
+      // ladder commits — the prologue lstat may be arbitrarily stale
+      const fresh = await this.lstatOrNull(sftp, target);
+      if (fresh?.isSymbolicLink()) {
+        throw new RemoteError("symlink-target", 409, `Refusing to write symlink: ${this.relLabel(target)}`);
+      }
+      if (expectedMtimeMs !== undefined && fresh) {
+        if (Math.floor(fresh.mtime / 1000) !== Math.floor(expectedMtimeMs / 1000)) {
+          throw new RemoteError("conflict", 409, `Remote modification conflict: ${this.relLabel(target)}`);
+        }
+      }
       let committed = false;
       // (a) posix-rename if capability probed/available
       if (caps.posixRename && typeof sftp.ext_openssh_rename === "function") {
