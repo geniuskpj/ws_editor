@@ -1,0 +1,32 @@
+{
+  "date": "2026-12-29",
+  "gitSha": "efb9988",
+  "host": "DESKTOP-5PSPPAL (Windows, dev: tsx runtime, background tab, CDP-driven)",
+  "build": "dev (unminified ui chunks on disk, no server compression)",
+  "coldLoad": {
+    "samples": [
+      1043.7,
+      1120,
+      1220,
+      1227.4,
+      1581.6,
+      1681.8
+    ],
+    "p50": 1227.4,
+    "unit": "ms"
+  },
+  "warmOpen": {
+    "samples": [
+      717.7,
+      840.8,
+      998.6,
+      999.3,
+      1005.9,
+      1015.9
+    ],
+    "p50": 999.3,
+    "unit": "ms"
+  },
+  "previewChunkBytes": 198174,
+  "previewChunkRaw": "render-CL2OJYRF.js (marked+hljs-core-16grammars+dompurify+marked-highlight)"
+}

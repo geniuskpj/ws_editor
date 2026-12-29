@@ -266,6 +266,26 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [togglePreview]);
+  // (M3 D8) m3:cold-load — module eval -> first rAF after the editor mounts
+  useEffect(() => {
+    let done = false;
+    const measure = (): void => {
+      if (done) return;
+      done = true;
+      try {
+        performance.mark('m3:boot-interactive');
+        performance.measure('m3:cold-load', 'm3:boot-start', 'm3:boot-interactive');
+      } catch { /* marks absent on double-mount */ }
+    };
+    // (wiring fix) rAF starves in background tabs — 400ms fallback guarantees
+    // the cold-load measure lands even when the window is not visibly painting
+    const raf = requestAnimationFrame(() => requestAnimationFrame(measure));
+    const fallback = setTimeout(measure, 400);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(fallback);
+    };
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -499,6 +519,7 @@ export function App() {
       const wid = latestStoreState.activeWid;
       const seq = ++navSeqRef.current; // (helium P2-3) navigation ordering token
       debugMark("open:start");
+      try { performance.mark("m3:warm-open-start"); } catch { /* old engines */ }
       setStatus(forceReload ? `reloading ${trimmed}…` : `opening ${trimmed}…`);
 
       try {
@@ -548,6 +569,15 @@ export function App() {
         setPendingClosePath(null);
         saveState({ lastPath: trimmed });
         setStatus(forceReload ? `reloaded ${trimmed}` : `opened ${trimmed}`);
+        // (M3 D8) warm-open = open dispatch -> first painted frame after the view update
+        const warmMeasure = (): void => {
+          try {
+            performance.mark('m3:warm-open-end');
+            performance.measure('m3:warm-open', 'm3:warm-open-start', 'm3:warm-open-end');
+          } catch { /* start mark absent */ }
+        };
+        const raf2 = requestAnimationFrame(() => requestAnimationFrame(warmMeasure));
+        setTimeout(warmMeasure, 400); // (wiring fix) rAF starves in background tabs
         void buffers.evictIfOverBudget();
         debugMeasure("open", "open:start", "open:end");
         return { text, mtimeMs: meta.mtimeMs, size: meta.size };

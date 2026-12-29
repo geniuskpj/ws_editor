@@ -59,13 +59,50 @@ if (serverStat !== null) budgets.push(budgetResult("server.js", serverStat.size,
 if (exeStat !== null) budgets.push(budgetResult("packaged.exe", exeStat.size, LIMITS.executableBytes));
 
 const allOutputs = Object.keys(uiMeta.outputs ?? {});
+
+// (M3 D8) preview-chunk cap + perf gate vs docs/perf-baseline.json (DEV budgets —
+// the prod budgets land at M6; see docs/perf-baselines.md for the context)
+const previewChunks = allOutputs
+  .filter((o) => /render-/.test(o))
+  .map((o) => uiMeta.outputs[o]?.bytes ?? 0);
+const previewMax = previewChunks.length ? Math.max(...previewChunks) : 0;
+const PERF_PREVIEW_CAP = 210_000;
+
+interface PerfBaseline {
+  coldLoad?: { p50?: number };
+  warmOpen?: { p50?: number };
+}
+const baselineStat = await stat("docs/perf-baseline.json").catch(() => null);
+const perfRows: Array<{ metric: string; value: string; cap: string; status: string }> = [];
+if (baselineStat !== null) {
+  const baseline = JSON.parse(await readFile("docs/perf-baseline.json", "utf8")) as PerfBaseline;
+  const coldP50 = baseline.coldLoad?.p50 ?? 0;
+  const warmP50 = baseline.warmOpen?.p50 ?? 0;
+  const coldCap = Math.max(1800, Math.ceil(coldP50 * 1.45));
+  const warmCap = Math.max(1400, Math.ceil(warmP50 * 1.4));
+  // live perf numbers come from the CDP harness (npm run perf) — measure.ts
+  // enforces the size caps here and records the perf caps for that runner
+  perfRows.push(
+    { metric: "perf.cold-load.p50", value: "cdp", cap: `${coldCap}ms`, status: "see npm run perf" },
+    { metric: "perf.warm-open.p50", value: "cdp", cap: `${warmCap}ms`, status: "see npm run perf" },
+  );
+}
+perfRows.push({
+  metric: "preview-chunk.raw",
+  value: `${previewMax}B`,
+  cap: `${PERF_PREVIEW_CAP}B`,
+  status: previewMax > PERF_PREVIEW_CAP ? "FAIL" : "PASS",
+});
+
 const report = {
   generatedAt: new Date().toISOString(),
   initialChunks: staticJs,
   lazyExcluded: allOutputs.filter((o) => !staticJs.includes(o)),
   budgets,
+  perf: perfRows,
 };
 await mkdir("dist/reports", { recursive: true });
 await writeFile("dist/reports/sizes.json", JSON.stringify(report, null, 2));
 console.table(budgets);
-process.exit(budgets.some((b) => b.status === "FAIL") ? 1 : 0);
+if (perfRows.length) console.table(perfRows);
+process.exit(budgets.some((b) => b.status === "FAIL") || perfRows.some((p) => p.status === "FAIL") ? 1 : 0);
