@@ -9,20 +9,34 @@ export type HostKeyDecision = "first-use" | "match" | "changed";
 
 /** Typed error surfacing both stored and presented fingerprints on key mismatch. */export class HostKeyChangedError extends Error {
   readonly host: string;
-  readonly port: number;  readonly oldFp: string;
+  readonly port: number;
+  readonly oldFp: string;
   readonly newFp: string;
   readonly alg: string;
-  constructor(host: string, port: number, oldFp: string, newFp: string, alg: string) {
-    super(`Host key changed for ${host}:${port} (${alg}): expected ${oldFp}, got ${newFp}`);
+  /** (critique F5) the ALGORITHM of the STORED pin — a changed key may also be
+   *  a changed algorithm (ssh-ed25519 -> rsa); the UI warning shows both. */
+  readonly oldAlg: string;
+  constructor(host: string, port: number, oldFp: string, newFp: string, alg: string, oldAlg?: string) {
+    super(`Host key changed for ${host}:${port}: expected ${oldAlg ?? "?"}:${oldFp}, got ${alg}:${newFp}`);
     this.name = "HostKeyChangedError";
     Object.setPrototypeOf(this, new.target.prototype);
     this.host = host; this.port = port; this.oldFp = oldFp; this.newFp = newFp; this.alg = alg;
+    this.oldAlg = oldAlg ?? "";
   }
 }
 
 const FP_RE = /^SHA256:[A-Za-z0-9+/]{43}$/;
 const CTRL_OR_SPACE_RE = /[\s\x00-\x1f\x7f]/;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/** (critique F2) canonical pin key — lowercase host, bracketed IPv6, fixed port.
+ *  Every method MUST derive keys through this so "EXAMPLE.com", "example.com"
+ *  and "[::1]" style variants share one pin. */
+function canonicalKey(host: string, port: number): string {
+  const h = host.toLowerCase().trim();
+  const isV6 = h.includes(":");
+  return `${isV6 ? `[${h}]` : h}:${port}`;
+}
 const DEFAULT_PATH = "data/known-hosts.json";
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 function assertInputs(host: string, port: number, fp: string, alg: string): void {
@@ -39,7 +53,9 @@ function parseStore(raw: string): Map<string, PinRecord> {
     if (!key || FORBIDDEN_KEYS.has(key) || !isObj(v)) throw new Error("Invalid pin entry");
     const { fingerprint, alg, firstSeen } = v;
     if (typeof fingerprint !== "string" || !FP_RE.test(fingerprint) || typeof alg !== "string" ||
-      !alg || CTRL_OR_SPACE_RE.test(alg) || typeof firstSeen !== "number" || !Number.isFinite(firstSeen)) {
+      !alg || CTRL_OR_SPACE_RE.test(alg) ||
+      // (critique F4) firstSeen must be a non-negative safe integer
+      typeof firstSeen !== "number" || !Number.isSafeInteger(firstSeen) || firstSeen < 0) {
       throw new Error("Invalid pin record");    }
     out.set(key, { fingerprint, alg, firstSeen });
   }
@@ -67,19 +83,38 @@ function parseStore(raw: string): Map<string, PinRecord> {
   async verify(host: string, port: number, fingerprint: string, alg: string): Promise<HostKeyDecision> {
     assertInputs(host, port, fingerprint, alg);
     await this.load();
-    const rec = this.records.get(`${host}:${port}`);
+    const rec = this.records.get(canonicalKey(host, port));
     if (!rec) return "first-use";
     return rec.fingerprint === fingerprint && rec.alg === alg ? "match" : "changed";
   }
   /** Returns the stored pin for `host:port`, if present (for constructing HostKeyChangedError). */
   async get(host: string, port: number): Promise<PinRecord | undefined> {
-    await this.load();    const rec = this.records.get(`${host}:${port}`);
+    await this.load();    const rec = this.records.get(canonicalKey(host, port));
     return rec ? { ...rec } : undefined;
   }
-  /** Explicitly pins or re-pins a host key after user approval (sole pin writer). */
-  async approve(host: string, port: number, fingerprint: string, alg: string): Promise<void> {
+  /** Explicitly pins or re-pins a host key after user approval (sole pin writer).
+   *  (critique F1) CAS: pass expectedOld (the pin the approver SAW) — the write
+   *  lands only if the store still matches, so two racing approvals cannot
+   *  silently overwrite each other. expectedOld undefined = expect first-use. */
+  async approve(
+    host: string,
+    port: number,
+    fingerprint: string,
+    alg: string,
+    expectedOld?: PinRecord,
+  ): Promise<boolean> {
     assertInputs(host, port, fingerprint, alg);
-    await this.mutate((m) => { m.set(`${host}:${port}`, { fingerprint, alg, firstSeen: this.now() }); return true; });
+    const key = canonicalKey(host, port);
+    return this.mutate((m) => {
+      const current = m.get(key);
+      if (expectedOld === undefined) {
+        if (current !== undefined) return false; // raced: a pin appeared
+      } else if (!current || current.fingerprint !== expectedOld.fingerprint || current.alg !== expectedOld.alg) {
+        return false; // raced: the pin changed under us
+      }
+      m.set(key, { fingerprint, alg, firstSeen: current?.firstSeen ?? this.now() });
+      return true;
+    });
   }
   /** Lists all pinned host keys for settings UI. */
   async pins(): Promise<ReadonlyArray<{ key: string } & PinRecord>> {
@@ -92,7 +127,12 @@ function parseStore(raw: string): Map<string, PinRecord> {
   }
   private async loadInternal(): Promise<void> {
     let raw: string;
-    try { raw = await fs.readFile(this.filePath, "utf8"); } catch (err: unknown) {
+    try {
+      // (critique F4) bound the store — a runaway file is corruption, not data
+      const st = await fs.stat(this.filePath);
+      if (st.size > 1_048_576) throw new Error("known-hosts store exceeds 1MiB");
+      raw = await fs.readFile(this.filePath, "utf8");
+    } catch (err: unknown) {
       if (typeof err === "object" && err !== null && "code" in err && err.code === "ENOENT") { this.records = new Map(); return; }
       throw err;
     }
