@@ -19,7 +19,26 @@ Reviews: neon 3-4T sessions (critique → minimal fixes → verdict). Transcript
 - knownHosts SHIP-blockers are contract changes (CAS verify signature, canonical
   keys) — cheaper to fix at draft stage than at wiring.
 
+## Revision round (2026-12-29, later)
+- manager.ts: ALL 5 critique findings applied (F1 cap-before-teardown, F2 guarded
+  emit, F3 hostVerifier type honesty + failCount reset on success, F4 in-flight
+  ops counter + GC skip + per-target failCount reset, F5 redact cyclic-safe) +
+  neon verify pass caught 2 introduced bugs (sync-throw stubs, redact DAG
+  false-positive) — both fixed. F3 judgment: ssh2 v1's hostVerifier OFFICIALLY
+  supports the (key, cb) async form; the draft's done?.() pattern is
+  contract-correct — the type comment records this instead of a sync-only rewrite.
+- knownHosts.ts: CAS approve (expectedOld), canonicalKey (lowercase + bracketed
+  IPv6) shared by all methods, HostKeyChangedError.oldAlg, firstSeen safe-int +
+  1MiB store bound.
+- adapter.ts: read() lstat + symlink refusal + handle-based bounded read
+  (fstat-anchored recordSeen); write() TOCTOU re-lstat before the ladder, 
+  lastSeen demoted to advisory, 64-bit temp entropy, pre-try error mapping.
+- SftpLike contract extended to the full adapter surface (stubs return rejected
+  promises; the real ssh2 wrapper lands at M4(4) wiring).
+- 58/58 tests green, budgets 3/3 + preview cap PASS.
+
 ## Next
-1. Apply the blockers to the drafts (draft-revision round, same neon sessions).
-2. Re-critique the revised files (quick: T-verdict only).
-3. M4(1)-(10) wiring starts only when all three are SHIP.
+1. Wiring: M4(1) ssh2 dep + esbuild stubs → M4(2) manager (fake-ssh2 unit tests)
+   → M4(3) knownHosts → M4(4)/(5) adapter (the SftpLike stubs become real
+   promisified ssh2 wrappers here).
+2. Real-OpenSSH harness at M4(9).

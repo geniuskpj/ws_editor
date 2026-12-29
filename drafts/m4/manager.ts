@@ -119,12 +119,17 @@ export function redact(value: unknown, seen: WeakSet<object> = new WeakSet()): u
   if (value && typeof value === "object") {
     if (seen.has(value)) return "[circular]";
     seen.add(value);
-    if (Array.isArray(value)) return value.map((v) => redact(v, seen));
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
-      out[k] = SECRET_KEYS.has(k.toLowerCase()) ? "[REDACTED]" : redact(v, seen);
+    try {
+      if (Array.isArray(value)) return value.map((v) => redact(v, seen));
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value)) {
+        out[k] = SECRET_KEYS.has(k.toLowerCase()) ? "[REDACTED]" : redact(v, seen);
+      }
+      return out;
+    } finally {
+      // (neon verify fix) unwind — shared DAG references are not cycles
+      seen.delete(value);
     }
-    return out;
   }
   return value;
 }
@@ -183,9 +188,10 @@ function wrapSftp(raw: RawSftpLike, onUse: () => void, ops: { inflight: number }
   // (M4(4) note) the adapter consumes the FULL SftpLike — the real ssh2 SFTP
   // wrapper (promisifying every method + tracked()) lands with the adapter
   // wiring; the manager exposes the readdir path for its own tests.
-  const stub = (name: string): never => {
-    throw new Error(`SftpLike.${name}: available on the real ssh2 wrapper (M4(4) wiring)`);
-  };
+  // (neon verify fix) must RETURN a rejected promise — a sync throw inside the
+  // object literal would fire at construction, not per-call
+  const stub = (name: string): Promise<never> =>
+    Promise.reject(new Error(`SftpLike.${name}: available on the real ssh2 wrapper (M4(4) wiring)`));
   return {
     readdir(path: string): Promise<unknown> {
       return tracked(new Promise((resolve, reject) => {
@@ -201,15 +207,15 @@ function wrapSftp(raw: RawSftpLike, onUse: () => void, ops: { inflight: number }
         }
       }));
     },
-    stat: () => Promise.reject(stub("stat")),
-    lstat: () => Promise.reject(stub("lstat")),
-    open: () => Promise.reject(stub("open")),
-    mkdir: () => Promise.reject(stub("mkdir")),
-    rename: () => Promise.reject(stub("rename")),
-    unlink: () => Promise.reject(stub("unlink")),
-    rmdir: () => Promise.reject(stub("rmdir")),
+    stat: () => stub("stat"),
+    lstat: () => stub("lstat"),
+    open: () => stub("open"),
+    mkdir: () => stub("mkdir"),
+    rename: () => stub("rename"),
+    unlink: () => stub("unlink"),
+    rmdir: () => stub("rmdir"),
     writeFile: () => Promise.reject(stub("writeFile")),
-    realpath: () => Promise.reject(stub("realpath")),
+    realpath: () => stub("realpath"),
   };
 }
 
