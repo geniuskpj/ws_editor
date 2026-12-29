@@ -63,6 +63,7 @@ export interface SshClientConnectConfig {
   keepaliveCountMax: number;
   readyTimeout: number;
   hostHash: "sha256";
+  /** ssh2 v1 hostVerifier: sync boolean OR (key, cb) async form — both official. */
   hostVerifier: (key: string | Buffer, done?: (valid: boolean) => void) => boolean | void;
 }
 
@@ -88,19 +89,30 @@ export interface ConnectionManagerDeps {
 
 const SECRET_KEYS = new Set(["password", "passphrase", "privateKey", "secret", "token"]);
 
-/** Recursively redacts credential fields for safe logging or serialization. */
-export function redact(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(redact);
+/** Recursively redacts credential fields for safe logging or serialization.
+ *  (critique F5) cyclic-safe, case-insensitive keys, Buffer/Error aware. */
+export function redact(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
+  if (typeof value === "string" || value === null || typeof value === "number" || typeof value === "boolean") {
+    return value;
+  }
+  if (value instanceof Buffer) return "[Buffer]";
+  if (value instanceof Error) return { name: value.name, message: value.message };
   if (value && typeof value === "object") {
+    if (seen.has(value)) return "[circular]";
+    seen.add(value);
+    if (Array.isArray(value)) return value.map((v) => redact(v, seen));
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = SECRET_KEYS.has(k) ? "[REDACTED]" : redact(v);
+      out[k] = SECRET_KEYS.has(k.toLowerCase()) ? "[REDACTED]" : redact(v, seen);
     }
     return out;
-  }  return value;
+  }
+  return value;
 }
 
 interface ConnEntry {
+  /** (critique F4) in-flight sftp op count — idle GC skips busy conns */
+  ops: { inflight: number };
   wid: string;
   host: string;  port: number;
   user: string;
@@ -141,11 +153,17 @@ function classifyError(err: unknown, hostErr: ConnectError | null): ConnectError
   return new ConnectError("unreachable", "SSH connection failed", err);
 }
 
-function wrapSftp(raw: RawSftpLike, onUse: () => void): SftpLike {
+function wrapSftp(raw: RawSftpLike, onUse: () => void, ops: { inflight: number }): SftpLike {
+  const tracked = <T>(p: Promise<T>): Promise<T> => {
+    ops.inflight += 1;
+    return p.finally(() => {
+      ops.inflight -= 1;
+      onUse();
+    });
+  };
   return {
     readdir(path: string): Promise<unknown> {
-      onUse();
-      return new Promise((resolve, reject) => {
+      return tracked(new Promise((resolve, reject) => {
         let done = false;
         const finish = (err: unknown, val?: unknown): void => {
           if (done) return;
@@ -156,7 +174,7 @@ function wrapSftp(raw: RawSftpLike, onUse: () => void): SftpLike {
         if (ret && typeof (ret as PromiseLike<unknown>).then === "function") {
           (ret as PromiseLike<unknown>).then((v) => finish(undefined, v), (e) => finish(e));
         }
-      });
+      }));
     },
   };
 }
@@ -194,23 +212,35 @@ export class ConnectionManager {
       if (prev.state === "connecting") throw new ConnectError("limit", "Connection already in progress");
       if (prev.failCount >= MAX_CONSECUTIVE_FAILS) {
         throw new ConnectError("limit", "Max consecutive failures reached; close before reconnecting");
-      }      this.teardownEntry(prev);
+      }
     }
 
+    // (critique F1) cap check BEFORE any teardown — never destroy a live
+    // session because the cap is full
     let active = 0;
     for (const c of this.conns.values()) {
       if (c.wid !== wid && (c.state === "connecting" || c.state === "ready")) active += 1;
     }
     if (active >= this.maxConns) throw new ConnectError("limit", "Maximum concurrent connections reached");
+    if (prev) this.teardownEntry(prev);
 
     const entry: ConnEntry = {
       wid, host: opts.host, port, user: opts.user, authKind: opts.auth.kind,
       state: "connecting", note: undefined, client: null, sftp: null,
-      failCount: prev?.failCount ?? 0, lastUsedAt: this.now(),
+      // (critique F4) failCount resets when the target changes — the cap is
+      // per-target, not per-wid
+      ops: { inflight: 0 },
+      failCount:
+        prev && prev.host === opts.host && prev.port === port && prev.user === opts.user
+          ? prev.failCount
+          : 0,
+      lastUsedAt: this.now(),
       idleTimer: null, cleanup: null, abortPending: null, closing: false, ended: false,
     };
     this.conns.set(wid, entry);
-    this.emit(entry);
+    // (critique F2) a throwing listener must not strand a zombie "connecting"
+    // slot — close/dispose are re-entrant safe (closing flag + settled guard)
+    try { this.emit(entry); } catch { /* listener error is the listener's */ }
 
     const cfg: SshClientConnectConfig = {
       host: opts.host, port, username: opts.user,
@@ -294,14 +324,15 @@ export class ConnectionManager {
         return done ? undefined : false;
       };
 
-      const onReady = (): void => {
+            const onReady = (): void => {
+        entry.failCount = 0; // (critique F4) success resets the consecutive-fail cap
         client.sftp((err, raw) => {
           if (settled || entry.closing || this.disposed) return;
           if (err || !raw) { failPending(classifyError(err, hostErr)); return; }
           settled = true;
           entry.abortPending = null;
           entry.failCount = 0;
-          entry.sftp = wrapSftp(raw, () => this.touch(entry));
+          entry.sftp = wrapSftp(raw, () => this.touch(entry), entry.ops);
           this.setState(entry, "ready");
           this.touch(entry);
           resolve(entry.sftp);
@@ -402,6 +433,9 @@ export class ConnectionManager {
 
   private expireIdle(entry: ConnEntry): void {
     if (entry.state !== "ready" || this.conns.get(entry.wid) !== entry) return;
+    // (critique F4) an in-flight sftp op resets the idle window — never GC
+    // a connection out from under a caller
+    if (entry.ops.inflight > 0) { this.scheduleIdle(entry, this.idleMs); return; }
     const remaining = this.idleMs - (this.now() - entry.lastUsedAt);
     if (remaining > 0) { this.scheduleIdle(entry, remaining); return; }
     entry.closing = true;

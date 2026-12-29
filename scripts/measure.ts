@@ -3,6 +3,7 @@
  *  Initial-load set = static import graph from dist/ui-meta.json + top-level
  *  CSS + index.html; lazy-only chunks are reported but excluded from budgets. */
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { statSync } from "node:fs";
 import path from "node:path";
 import { LIMITS } from "../src/shared/limits";
 import {
@@ -64,7 +65,13 @@ const allOutputs = Object.keys(uiMeta.outputs ?? {});
 // the prod budgets land at M6; see docs/perf-baselines.md for the context)
 const previewChunks = allOutputs
   .filter((o) => /render-/.test(o))
-  .map((o) => uiMeta.outputs[o]?.bytes ?? 0);
+  .map((o) => {
+    try {
+      return statSync(o).size; // metafile paths are workspace-relative
+    } catch {
+      return 0;
+    }
+  });
 const previewMax = previewChunks.length ? Math.max(...previewChunks) : 0;
 const PERF_PREVIEW_CAP = 210_000;
 
