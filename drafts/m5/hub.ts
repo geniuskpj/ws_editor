@@ -1,9 +1,10 @@
 import type { LocalTerminal } from "./local";
 import { SshTerminalSession, type SshStreamLike } from "./ssh";
+import { AgentTerminalSession, type AgentPtyStream } from "./agent";
 import type { TerminalInfo, TerminalSession, TerminalState } from "./types";
 
 export type TerminalBackend = "local" | "ssh" | "agent";
-export type HubErrorCode = "unavailable" | "no-connection" | "limit" | "bad-backend";
+export type HubErrorCode = "unavailable" | "no-connection" | "limit" | "bad-backend" | "closed";
 export type AgentPtyLike = SshStreamLike;
 
 export interface HubOpenOptions {
@@ -38,6 +39,7 @@ const HUB_ERROR_HTTP: Readonly<Record<HubErrorCode, number>> = {
   "no-connection": 409,
   limit: 429,
   "bad-backend": 400,
+  closed: 409,
 };
 
 const GLOBAL_REMOTE_MAX = 8;
@@ -69,11 +71,13 @@ interface RegistryEntry {
   state: TerminalState;
   unsub: (() => void) | undefined;
   tombstoneTimer: ReturnType<typeof setTimeout> | undefined;
+  /** (astra verify V2) close in flight — counts against caps until resolved */
+  pendingClose: Promise<void> | undefined;
 }
 
 interface ResolvedRemote {
   maxSessions: number;
-  openStream: (cols: number, rows: number) => Promise<SshStreamLike>;
+  openStream: (cols: number, rows: number) => Promise<SshStreamLike | AgentPtyStream>;
 }
 
 function isTerminalState(state: TerminalState): boolean {
@@ -85,6 +89,11 @@ export class TerminalHub {
   private readonly local: LocalTerminal;
   private readonly ssh: SshBackendDeps | undefined;
   private readonly agent: AgentBackendDeps | undefined;
+  /** (astra verify V4) in-flight reset re-opens — close(id) cancels; concurrent
+   *  resets await the same promise instead of racing a second re-open */
+  private readonly reopenReserved = new Map<string, { cancelled: boolean; promise: Promise<void> }>();
+  /** (astra hub#2) set at dispose() entry; open()/reset() re-check after awaits */
+  private disposed = false;
   private readonly now: () => number;
   private readonly registry = new Map<string, RegistryEntry>();
   private seq = 0;
@@ -102,24 +111,52 @@ export class TerminalHub {
     const backend = opts.backend ?? "local";
     if (backend === "local") {
       const session = await this.local.open(wid, { cols: opts.cols, rows: opts.rows });
+      // (astra hub#2) an open() in flight during dispose() must not re-register
+      if (this.disposed) {
+        await session.close().catch(() => {});
+        throw new HubError("closed", "TerminalHub is disposed");
+      }
       this.register(session.id, session, "local", wid, opts.cols, opts.rows);
       return session;
     }
+    if (this.disposed) throw new HubError("closed", "TerminalHub is disposed");
     if (backend !== "ssh" && backend !== "agent") {
       throw new HubError("bad-backend", `Unsupported terminal backend: ${String(backend)}`);
     }
     const remote = this.resolveRemote(backend, wid);
     this.assertRemoteCaps(backend, remote.maxSessions);
     const id = `${backend}:${wid}:${++this.seq}`;
-    const session = new SshTerminalSession({
-      id,
-      openStream: () => remote.openStream(opts.cols, opts.rows),
-      cols: opts.cols,
-      rows: opts.rows,
-      now: this.now,
-    });
+    // (astra hub#4) the agent backend MUST construct AgentTerminalSession —
+    // the old code built SshTerminalSession for both
+    const session = this.newRemoteSession(backend, id, remote, opts.cols, opts.rows);
     this.register(id, session, backend, wid, opts.cols, opts.rows);
     return session;
+  }
+
+  /** (astra hub#4) per-backend remote session construction. */
+  private newRemoteSession(
+    backend: "ssh" | "agent",
+    id: string,
+    remote: ResolvedRemote,
+    cols: number,
+    rows: number,
+  ): TerminalSession {
+    if (backend === "agent") {
+      return new AgentTerminalSession({
+        id,
+        openPty: () => remote.openStream(cols, rows) as Promise<AgentPtyStream>,
+        cols,
+        rows,
+        now: this.now,
+      });
+    }
+    return new SshTerminalSession({
+      id,
+      openStream: () => remote.openStream(cols, rows) as Promise<SshStreamLike>,
+      cols,
+      rows,
+      now: this.now,
+    });
   }
 
   /** Lists sessions across all backends, ordered newest first. */
@@ -147,6 +184,9 @@ export class TerminalHub {
 
   /** Closes a session via its owning backend; retains tombstone for replay. */
   async close(id: string): Promise<void> {
+    // (astra verify V4) an in-flight reset re-open for this id is cancelled
+    const reserved = this.reopenReserved.get(id);
+    if (reserved !== undefined) reserved.cancelled = true;
     const entry = this.registry.get(id);
     if (!entry) {
       if (this.local.sessions().some((s) => s.id === id)) {
@@ -157,7 +197,14 @@ export class TerminalHub {
     if (entry.backend === "local") {
       await this.local.close(id);
     } else {
-      await entry.session.close();
+      // (astra verify V2) the cap slot stays occupied until close() resolves
+      const closePromise = entry.session.close();
+      entry.pendingClose = closePromise;
+      try {
+        await closePromise;
+      } finally {
+        entry.pendingClose = undefined;
+      }
     }
     if (this.registry.get(id) === entry) {
       if (!isTerminalState(entry.state)) entry.state = "closed";
@@ -180,35 +227,57 @@ export class TerminalHub {
     }
     const { backend, wid, cols, rows } = entry;
     const remote = this.resolveRemote(backend, wid);
-    this.clearEntryResources(entry);
-    entry.state = "closed";
-    try {
-      await entry.session.close();
-    } finally {
-      if (this.registry.get(id) === entry) {
-        this.registry.delete(id);
-      }
+    // (astra verify V4) single re-open per id: concurrent resets AWAIT the
+    // existing work; close(id) cancels the reservation
+    const existing = this.reopenReserved.get(id);
+    if (existing !== undefined) {
+      await existing.promise;
+      return;
     }
-    this.assertRemoteCaps(backend, remote.maxSessions);
-    const session = new SshTerminalSession({
-      id,
-      openStream: () => remote.openStream(cols, rows),
-      cols,
-      rows,
-      now: this.now,
-    });
-    this.register(id, session, backend, wid, cols, rows);
+    let cancelled = false;
+    let release: () => void = () => {};
+    const promise = new Promise<void>((resolve) => { release = resolve; });
+    this.reopenReserved.set(id, { cancelled, promise });
+    try {
+      this.clearEntryResources(entry);
+      entry.state = "closed";
+      // (astra verify V2) the session keeps its cap slot until close() resolves
+      const closePromise = entry.session.close();
+      entry.pendingClose = closePromise;
+      try {
+        await closePromise;
+      } finally {
+        entry.pendingClose = undefined;
+        if (this.registry.get(id) === entry) {
+          this.registry.delete(id);
+        }
+      }
+      if (cancelled || this.disposed) return; // close(id) won the race
+      this.assertRemoteCaps(backend, remote.maxSessions);
+      const session = this.newRemoteSession(backend, id, remote, cols, rows);
+      this.register(id, session, backend, wid, cols, rows);
+    } finally {
+      this.reopenReserved.delete(id);
+      release();
+    }
   }
 
   /** Closes all SSH/agent sessions and clears hub timers/listeners without disposing local M2. */
   async dispose(): Promise<void> {
+    // (astra hub#2) flag FIRST — in-flight open()/reset() re-check after await
+    this.disposed = true;
     const entries = [...this.registry.values()];
     const closing: Promise<void>[] = [];
     for (const entry of entries) {      this.clearEntryResources(entry);
       this.registry.delete(entry.id);
       if (entry.backend !== "local" && !isTerminalState(entry.state)) {
         entry.state = "closed";
-        closing.push(entry.session.close());
+        // (astra verify V2) dispose waits for the actual close
+        const closePromise = entry.session.close();
+        entry.pendingClose = closePromise;
+        closing.push(closePromise.finally(() => { entry.pendingClose = undefined; }));
+      } else if (entry.pendingClose !== undefined) {
+        closing.push(entry.pendingClose); // a reset already closing this entry
       }
     }
     await Promise.allSettled(closing);

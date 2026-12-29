@@ -42,3 +42,19 @@ Reviews: neon 3-4T sessions (critique → minimal fixes → verdict). Transcript
    → M4(3) knownHosts → M4(4)/(5) adapter (the SftpLike stubs become real
    promisified ssh2 wrappers here).
 2. Real-OpenSSH harness at M4(9).
+
+## M5 draft+review round (2026-12-29, later same day)
+- Drafts: `drafts/m5/{sshSession,hub,agentSession}.ts` — neon (sshSession 4T to
+  a complete T3 revision; hub/agent T1 + timed-out self-reviews) + astra (sol via
+  hanchat_code 2-file attachments — the working review route today).
+- astra critique round 1: 13 findings (hub: agent path constructed the WRONG
+  session class [High], cap-slot freed pre-close, dispose re-registration, reset
+  re-open races; agent: subscriber-throw blocking, cumulative flood window, void
+  close, init-failure leak). ALL applied.
+- astra verify round 2: confirmed 3 agent fixes, caught 2 introduced bugs
+  (HubError "closed" unmapped; closePromise re-entrancy) + real remaining gaps
+  (cap slot freed before close resolves; close(id) vs reset race; close-during-
+  open promise). ALL applied (reset reservation Map w/ cancellation, pendingClose
+  cap accounting, closePromise-before-transition, close-during-open chaining).
+- Remaining for wiring: sshSession F3-type judgment (ssh2 v1 (key,cb) form is
+  official); adapter part-2 focused pass at M4(5).
