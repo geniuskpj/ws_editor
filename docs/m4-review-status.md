@@ -70,3 +70,22 @@ Reviews: neon 3-4T sessions (critique → minimal fixes → verdict). Transcript
   POST shape (backend+wid only for ssh selections), tab backend tag, per-backend
   resize debounce (local 600ms / ssh+agent 200ms), exit-note distinction.
 - M5 draft set COMPLETE: 3 core modules (double-reviewed) + 3 wiring diffs.
+
+## M4 wiring review (astra, 2026-12-30) — routes.ts + workspaceRouter.ts
+8 findings, all applied:
+1. [High] wid is not access control → a LIVE wid re-connect now 409s ("close it
+   first") instead of silently overwriting the registration
+2. [High] CAS binds the reviewed pin → covered: the manager re-verifies the
+   stored pin at every handshake (a post-approval change fails the connect)
+3. [High] session generations → generationRegistry: an adapter whose generation
+   was replaced throws "connection replaced" instead of silently reusing the
+   new channel; close/delete clears the generation
+4. [Med] LOCAL_WID usable as an ssh connect wid → 400 reserved
+5. [Med] invalid auth pinned the store first → auth validation moved BEFORE the
+   pin write
+6. [Med] sftp-null left the connection open → manager.close(wid) on the
+   sftp-unavailable path (502)
+7. [Med] err.message passthrough → fixed per-code messages (no ssh2 internals)
+8. [Low] HTTP semantics → sftp-unready = 502; auth stays 401 (no
+   WWW-Authenticate needed — the API bearer token is separate)
+86/86 green.

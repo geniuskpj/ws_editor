@@ -12,6 +12,7 @@ import type { EditorConfig } from "./config";
 import { AppError } from "./shared/errors";
 import { log } from "./shared/log";
 import { LOCAL_WID } from "./shared/protocol";
+import { WorkspaceRouter } from "./server/ssh/workspaceRouter";
 import { requestGate } from "./middleware/requestGate";
 import { LocalWorkspace } from "./workspace/local";
 import { JournalStore } from "./journal/journal";
@@ -38,6 +39,9 @@ const MAX_READ_BYTES = 8 * 1024 * 1024; // (ds server #6) /api/ws/file whole-rea
 export interface AppParts {
   app: Hono;
   workspace: LocalWorkspace;
+  /** (M4(7)) wid→adapter router — the local adapter is the default; ssh wids
+   *  register at connection time. Routes resolve through it. */
+  workspaceRouter: WorkspaceRouter;
 }
 
 function str(body: Record<string, unknown>, field: string): string {
@@ -56,8 +60,12 @@ async function jsonBody(c: { req: { json: () => Promise<unknown> } }): Promise<R
   return body as Record<string, unknown>;
 }
 
-export function createApp(cfg: EditorConfig, hooks: { onShutdown?: () => void } = {}): AppParts {
+export function createApp(
+  cfg: EditorConfig,
+  hooks: { onShutdown?: () => void; workspaceRouter?: WorkspaceRouter } = {},
+): AppParts {
   const workspace = new LocalWorkspace(cfg.workspaceRoot);
+  const workspaceRouter = hooks.workspaceRouter ?? new WorkspaceRouter(workspace);
   const app = new Hono();
 
   app.onError((err, c) => {
@@ -113,7 +121,9 @@ export function createApp(cfg: EditorConfig, hooks: { onShutdown?: () => void } 
   // --- workspace CRUD (plan.md §3) ---
   app.get("/api/ws/files", async (c) => {
     const rel = c.req.query("path") ?? ".";
-    return c.json({ wid: LOCAL_WID, path: rel, entries: await workspace.list(rel) });
+    const wid = c.req.query("wid") ?? LOCAL_WID;
+    const adapter = workspaceRouter.get(wid);
+    return c.json({ wid, path: rel, entries: await adapter.list(rel) });
   });
 
   app.get("/api/ws/file", async (c) => {
@@ -121,13 +131,14 @@ export function createApp(cfg: EditorConfig, hooks: { onShutdown?: () => void } 
     if (rel === "") throw AppError.badRequest("path required");
     // (ds server #6) stat FIRST: one source of truth for size/mtime (no
     // read-then-stat TOCTOU) + a size cap before slurping into memory
-    const st = await workspace.stat(rel);
+    const wid = c.req.query("wid") ?? LOCAL_WID;
+    const st = await workspaceRouter.get(wid).stat(rel);
     if (st.size > MAX_READ_BYTES) {
       throw new AppError(413, "too_large", "file too large for the editor");
     }
-    const bytes = await workspace.read(rel);
+    const bytes = await workspaceRouter.get(wid).read(rel);
     return c.json({
-      wid: LOCAL_WID,
+      wid,
       path: rel,
       text: new TextDecoder().decode(bytes),
       size: st.size,
@@ -141,21 +152,24 @@ export function createApp(cfg: EditorConfig, hooks: { onShutdown?: () => void } 
     if (typeof body.text !== "string") throw AppError.badRequest('"text" must be a string');
     // (ds server #7) NaN/Infinity pass typeof-number — reject non-finite base
     const base = typeof body.base === "number" && Number.isFinite(body.base) ? body.base : undefined;
-    const st = await workspace.write(rel, new TextEncoder().encode(body.text), base);
+    const bodyWid = typeof body.wid === "string" && body.wid !== "" ? body.wid : LOCAL_WID;
+    const st = await workspaceRouter.get(bodyWid).write(rel, new TextEncoder().encode(body.text), base);
     return c.json({ saved: true, path: rel, size: st.size, mtimeMs: st.mtimeMs });
   });
 
   app.get("/api/ws/stat", async (c) => {
     const rel = c.req.query("path") ?? "";
     if (rel === "") throw AppError.badRequest("path required");
-    const st = await workspace.stat(rel);
-    return c.json({ wid: LOCAL_WID, path: rel, ...st });
+    const statWid = c.req.query("wid") ?? LOCAL_WID;
+    const st = await workspaceRouter.get(statWid).stat(rel);
+    return c.json({ wid: statWid, path: rel, ...st });
   });
 
   app.post("/api/ws/mkdir", async (c) => {
     const body = await jsonBody(c);
     const rel = str(body, "path");
-    await workspace.mkdir(rel);
+    const mkdirWid = typeof body.wid === "string" && body.wid !== "" ? body.wid : LOCAL_WID;
+    await workspaceRouter.get(mkdirWid).mkdir(rel);
     return c.json({ ok: true, path: rel });
   });
 
@@ -277,5 +291,5 @@ export function createApp(cfg: EditorConfig, hooks: { onShutdown?: () => void } 
     Response.json({ error: "not_found", message: `no route: ${new URL(c.req.url).pathname}` }, { status: 404 }),
   );
 
-  return { app, workspace };
+  return { app, workspace, workspaceRouter };
 }

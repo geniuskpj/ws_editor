@@ -18,7 +18,7 @@ import { initLog, log } from "./shared/log";
 async function main(): Promise<void> {
   const cfg = loadConfig();
   initLog(process.env.WSEDIT_LOG_DIR, process.env.WSEDIT_DEBUG === "1" || cfg.dev);
-  const { app, workspace } = createApp(cfg);
+  const { app, workspace, workspaceRouter } = createApp(cfg);
 
   // (neon-index #3) probe + hub + signal handlers BEFORE serve() — the old
   // order listened first, so early terminal clients/signals hit a half-wired
@@ -55,7 +55,7 @@ async function main(): Promise<void> {
     // knownHosts store lives beside the token in the server data dir
     const knownHosts = new KnownHosts(path.resolve(process.cwd(), "data", "known-hosts.json"));
     const sshManager = new ConnectionManager({ verifyHostKey: knownHosts });
-    attachSshRoutes(app, { manager: sshManager, knownHosts });
+    attachSshRoutes(app, { manager: sshManager, knownHosts, workspaceRouter });
     log.info("[ssh] connection routes ready");
     void knownHosts.load().catch((err: unknown) => {
       log.warn(`[ssh] known-hosts load failed: ${err instanceof Error ? err.message : String(err)}`);

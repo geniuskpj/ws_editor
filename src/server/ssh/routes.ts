@@ -4,20 +4,28 @@
 import { AppError } from "../../shared/errors";
 import { log } from "../../shared/log";
 import { ConnectionManager, ConnectError } from "./manager";
+import { SftpWorkspaceAdapter } from "./adapter";
+import type { WorkspaceRouter } from "./workspaceRouter";
 import type { KnownHosts, HostKeyChangedError } from "./knownHosts";
 
 export interface SshRoutesDeps {
   manager: ConnectionManager;
   knownHosts: KnownHosts;
+  /** (M4(7)) successful connects register their wid→adapter mapping here */
+  workspaceRouter: WorkspaceRouter;
 }
 
 const CONNECT_TIMEOUT_LABEL = "connection failed (timeout/unreachable/auth)";
+
+/** (astra wiring#3) per-wid connection generations - an adapter whose
+ *  generation was replaced refuses to serve (no silent channel reuse) */
+const generationRegistry = new Map<string, symbol>();
 
 export function attachSshRoutes(
   app: { get: (p: string, h: unknown) => void; post: (p: string, h: unknown) => void; delete: (p: string, h: unknown) => void },
   deps: SshRoutesDeps,
 ): void {
-  const { manager, knownHosts } = deps;
+  const { manager, knownHosts, workspaceRouter } = deps;
 
   app.post("/api/ssh/connect", async (c: { req: { json: () => Promise<unknown> }; json: (v: unknown, status?: number) => Response }) => {
     const body = ((await c.req.json().catch(() => ({}))) ?? {}) as {
@@ -58,7 +66,37 @@ export function attachSshRoutes(
     if (auth === null) throw AppError.badRequest("auth must be {kind: password|key|agent, ...}");
 
     try {
+      // (astra wiring#1) a LIVE wid is refused (409) - close it first via
+      // DELETE; silent overwrite let a second connect hijack the routing
+      if (manager.info(wid) !== null && manager.info(wid)?.state === "ready") {
+        throw new ConnectError("limit", "wid already connected - close it first");
+      }
       await manager.connect(wid, { host, port, user, auth });
+      // (M4(7)) wid-adapter registration - the fs routes route through it
+      if (manager.sftp(wid) === null) {
+        // (astra wiring#6) the connection is useless without sftp - clean up
+        await manager.close(wid);
+        throw new ConnectError("unreachable", "sftp channel unavailable after connect");
+      }
+      // (astra wiring#3) the adapter captures THIS registration's generation:
+      // after unregister/close, its getSftp throws instead of silently using
+      // a reconnect's channel
+      const generation = Symbol("ssh-conn");
+      generationRegistry.set(wid, generation);
+      workspaceRouter.register(wid, {
+        hostId: `${user}@${host}:${port}`,
+        adapter: new SftpWorkspaceAdapter({
+          getSftp: async () => {
+            if (generationRegistry.get(wid) !== generation) {
+              throw new ConnectError("closed", "connection replaced or closed");
+            }
+            const s = manager.sftp(wid);
+            if (s === null) throw new ConnectError("closed", "connection lost");
+            return s;
+          },
+          hostId: `${user}@${host}:${port}`,
+        }),
+      });
       return c.json({ connected: true, wid });
     } catch (err) {
       if (err instanceof ConnectError) {
@@ -87,6 +125,7 @@ export function attachSshRoutes(
   app.delete("/api/ssh/sessions/:wid", async (c: { req: { param: (k: string) => string }; json: (v: unknown) => Response }) => {
     const wid = c.req.param("wid");
     await manager.close(wid);
+    workspaceRouter.unregister(wid);
     return c.json({ closed: true, wid });
   });
 }

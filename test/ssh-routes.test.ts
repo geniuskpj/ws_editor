@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { attachSshRoutes } from "../src/server/ssh/routes";
 import { ConnectionManager, type SshClientLike } from "../src/server/ssh/manager";
 import { KnownHosts } from "../src/server/ssh/knownHosts";
+import { WorkspaceRouter } from "../src/server/ssh/workspaceRouter";
+import { LocalWorkspace } from "../src/workspace/local";
 
 const PINNED_FP = "SHA256:qUqP5cyxm6YcTAhz05Hph5gvu9L78ScgNIeFVsHt0mk"; // 43 unpadded b64
 import { mkdtempSync, rmSync } from "node:fs";
@@ -48,7 +50,7 @@ function setup() {
     post: (p: string, h: unknown) => { captured[p] = h; },
     delete: (_p: string, _h: unknown) => {},
   };
-  attachSshRoutes(fakeApp as Parameters<typeof attachSshRoutes>[0], { manager, knownHosts });
+  attachSshRoutes(fakeApp as Parameters<typeof attachSshRoutes>[0], { manager, knownHosts, workspaceRouter: new WorkspaceRouter(new LocalWorkspace(process.cwd())) });
   const connectRoute = captured["/api/ssh/connect"] as (c: { req: { json: () => Promise<unknown> }; json: (v: unknown, status?: number) => Response }) => Promise<Response>;
   const call: JsonRoute = async (body) => {
     try {

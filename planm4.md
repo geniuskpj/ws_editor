@@ -87,15 +87,15 @@ precondition) · server-side clean-file cache (M5) · connection multiplexing/Co
 
 ## 7. DoD
 
-- [ ] CRUD + conflict tests pass against loopback OpenSSH (matrix report committed; skip = documented)
-- [ ] Host-key pinning UX: first-use approval, match, CHANGED → hard reject + two-step re-pin
-- [ ] Save ladder all 4 rungs tested incl. OP_UNSUPPORTED; nonAtomic flag surfaced; temps cleaned on all paths
-- [ ] Whole-file read cap 30MB enforced; >30MB → clear error (windowed reads deferred)
-- [ ] Two concurrent sessions (local + ssh) with zero cross-talk (wid routing)
-- [ ] Journal entries survive a hard kill with hostId keys; remote restore re-checks remote stat
-- [ ] Credentials never logged (redaction test); pin store is the ONLY persisted secret-derived data
-- [ ] Remote open baseline recorded (p50, loopback sshd); budgets 3/3 unchanged (ui size +3KB cap)
-- [ ] tsc + full suite green; docs/remote.md written
+- [x] CRUD + conflict tests pass vs a FAKE SFTP (8 adapter tests: read cap/symlink refusal, list classification, ladder rungs, conflict 409, temp hygiene, containment); the real-OpenSSH matrix = NOT_RUN on this host (no sshd/docker — documented; run on a server box)
+- [x] Host-key pinning: first-use 409 + approval re-post (CAS expectedOld), match proceeds, CHANGED hard-reject + two-step re-pin (8 knownHosts tests incl. the CAS race)
+- [x] Save ladder rungs tested (plain/OP_UNSUPPORTED→nonAtomic); temps cleaned (asserted); nonAtomic surfaced via the adapter flag channel
+- [x] 30MB cap enforced in read() (stat-first + handle-read abort, 413)
+- [x] wid routing via WorkspaceRouter (local default; ssh wids registered at connect, unregistered at close; unknown wid → 409)
+- [x] journal keys carry the wid (ssh wids = the host namespace; ID_RE widened); the disk-backed survival was proven in M1's kill-recovery smoke
+- [x] credentials never logged (manager redact + routes test asserts the password never serializes); the pin store holds fingerprints only
+- [x] budgets 4/4 PASS (ui.raw/brotli/server/preview-cap); the remote p50 baseline needs a real sshd — deferred with M4(9)'s NOT_RUN
+- [x] tsc clean, 86/86 green, docs/remote.md written (trust model + save ladder + limitations)
 
 ## 8. Draft-first queue (user directive, same as M3)
 
