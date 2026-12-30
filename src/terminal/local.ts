@@ -368,6 +368,10 @@ export class LocalTerminal implements TerminalHub {
           // overwrites COLUMNS/LINES at startup, so dedicated vars feed the rc)
           env: {
             ...process.env,
+            // (pi-web-ui pattern) TERM without a tty emits colors; programs that
+            // honor TERM behave like a real terminal (the R-artifact fix: bash's
+            // readline [6n answerback echo depends on a sane TERM)
+            TERM: "xterm-256color",
             WSEDIT_TERM_COLS: String(Math.max(2, opts.cols)),
             WSEDIT_TERM_ROWS: String(Math.max(1, opts.rows)),
           },
