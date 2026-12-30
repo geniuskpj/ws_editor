@@ -42,7 +42,7 @@ class FakeClient {
         }
         setTimeout(() => this.emit("ready"), 5);
       };
-      const verdict = cfg.hostVerifier("AAECAwQFBgcICQ==", (ok: boolean) => proceed(ok));
+      const verdict = cfg.hostVerifier("SHA256:qUqP5cyxm6YcTAhz05Hph5gvu9L78ScgNIeFVsHt0mk", (ok: boolean) => proceed(ok));
       if (verdict === true) proceed(true);
       else if (verdict === false || verdict === undefined) {
         // async form: the callback decides; a sync-undefined with no callback stalls

@@ -6,6 +6,10 @@ import { loadConfig } from "./config";
 import { createApp } from "./server";
 import { attachEventsHub } from "./hub/events";
 import { attachTerminalRoutes } from "./terminal/routes";
+import { attachSshRoutes } from "./server/ssh/routes";
+import { ConnectionManager } from "./server/ssh/manager";
+import { KnownHosts } from "./server/ssh/knownHosts";
+import path from "node:path";
 import { LocalTerminal } from "./terminal/local";
 import { bashCandidates, pickBridge } from "./terminal/probe";
 import { isLoopbackHost } from "./shared/net";
@@ -46,6 +50,15 @@ async function main(): Promise<void> {
       token: cfg.token,
       originExtra: cfg.originExtra,
       host: cfg.host,
+    });
+    // (M4(6)) SSH connection routes — same loopback gate as the terminal; the
+    // knownHosts store lives beside the token in the server data dir
+    const knownHosts = new KnownHosts(path.resolve(process.cwd(), "data", "known-hosts.json"));
+    const sshManager = new ConnectionManager({ verifyHostKey: knownHosts });
+    attachSshRoutes(app, { manager: sshManager, knownHosts });
+    log.info("[ssh] connection routes ready");
+    void knownHosts.load().catch((err: unknown) => {
+      log.warn(`[ssh] known-hosts load failed: ${err instanceof Error ? err.message : String(err)}`);
     });
   }
 

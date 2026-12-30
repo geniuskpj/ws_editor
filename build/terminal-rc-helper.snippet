@@ -1,0 +1,54 @@
+/** (stty-fix v2) TRUE invisible live-resize via a control file + in-shell
+ *  watcher (planm2 notes: "a watcher with stdio redirected away from the PTY
+ *  polls the control file every 100ms and applies stty with SIGTTOU ignored").
+ *  resize() updates the ctl file; the rc-started watcher (output -> /dev/null)
+ *  applies stty + WINCH silently. The old approach TYPED stty into the input
+ *  line on every dock resize - visible garbage (user report: 10+ stty lines).
+ *  rc source: build/terminal-rc.sh (copied to %TEMP% at first spawn). */
+function ctlDir(): string {
+  const { tmpdir } = require("node:os") as typeof import("node:os");
+  const p = require("node:path") as typeof import("node:path");
+  const { mkdirSync } = require("node:fs") as typeof import("node:fs");
+  const dir = p.join(tmpdir(), "ws-editor-terminal");
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+let rcFileCache: string | null = null;
+function ensureRcFile(): string | null {
+  if (rcFileCache !== null) return rcFileCache;
+  try {
+    const { copyFileSync } = require("node:fs") as typeof import("node:fs");
+    const p = require("node:path") as typeof import("node:path");
+    const file = p.join(ctlDir(), "rc.sh");
+    copyFileSync(p.resolve(process.cwd(), "build", "terminal-rc.sh"), file);
+    rcFileCache = file;
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+function writeCtl(id: string, cols: number, rows: number): void {
+  try {
+    const { writeFileSync, renameSync } = require("node:fs") as typeof import("node:fs");
+    const p = require("node:path") as typeof import("node:path");
+    const file = p.join(ctlDir(), "ctl-" + id.replace(/[^a-zA-Z0-9_-]/g, "_") + ".txt");
+    const tmp = file + ".tmp";
+    writeFileSync(tmp, cols + " " + rows + "\n", "utf8");
+    renameSync(tmp, file);
+  } catch {
+    // ctl write failures leave the grid at the spawn size (documented)
+  }
+}
+
+function removeCtl(id: string): void {
+  try {
+    const { unlinkSync } = require("node:fs") as typeof import("node:fs");
+    const p = require("node:path") as typeof import("node:path");
+    unlinkSync(p.join(ctlDir(), "ctl-" + id.replace(/[^a-zA-Z0-9_-]/g, "_") + ".txt"));
+  } catch {
+    // already gone
+  }
+}
+

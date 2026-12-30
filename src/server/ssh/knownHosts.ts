@@ -46,10 +46,11 @@ function canonicalKey(host: string, port: number): string {
 }
 const DEFAULT_PATH = "data/known-hosts.json";
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-function assertInputs(host: string, port: number, fp: string, alg: string): void {
+function assertInputs(host: string, port: number, fp: string, alg?: string): void {
   if (!host || CTRL_OR_SPACE_RE.test(host)) throw new Error("Invalid host");
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid port");
-  if (!alg || CTRL_OR_SPACE_RE.test(alg)) throw new Error("Invalid algorithm");
+  // (M4(2)) alg is optional on verify() — approve() still requires it (callers)
+  if (alg !== undefined && (!alg || CTRL_OR_SPACE_RE.test(alg))) throw new Error("Invalid algorithm");
   if (!FP_RE.test(fp)) throw new Error("Invalid fingerprint format");
 }
 function parseStore(raw: string): Map<string, PinRecord> {
@@ -87,12 +88,15 @@ function parseStore(raw: string): Map<string, PinRecord> {
     return this.loadPromise;
   }
   /** Verifies a presented host key without mutating persisted state. */
-  async verify(host: string, port: number, fingerprint: string, alg: string): Promise<HostKeyDecision> {
+  /** (M4(2) contract alignment) the ConnectionManager passes the SSH wire
+   *  fingerprint only — the alg check happens against the STORED pin's alg
+   *  (a key-type change is itself a change signal). */
+  async verify(host: string, port: number, fingerprint: string, alg?: string): Promise<HostKeyDecision> {
     assertInputs(host, port, fingerprint, alg);
     await this.load();
     const rec = this.records.get(canonicalKey(host, port));
     if (!rec) return "first-use";
-    return rec.fingerprint === fingerprint && rec.alg === alg ? "match" : "changed";
+    return rec.fingerprint === fingerprint && (alg === undefined || rec.alg === alg) ? "match" : "changed";
   }
   /** Returns the stored pin for `host:port`, if present (for constructing HostKeyChangedError). */
   async get(host: string, port: number): Promise<PinRecord | undefined> {

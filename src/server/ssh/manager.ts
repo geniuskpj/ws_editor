@@ -334,7 +334,10 @@ export class ConnectionManager {
 
       /** Async bridge: caches "match" by host:port:fp, settles ssh2 callback, never leaks rejections. */
       cfg.hostVerifier = (key: string | Buffer, done?: (valid: boolean) => void): boolean | void => {
-        const fp = typeof key === "string" ? key : key.toString("hex");
+        // (M4(6) fix) hostHash: "sha256" makes ssh2 hand the verifier the
+        // ALREADY-HASHED fingerprint ("SHA256:<base64>") — do NOT hex-convert;
+        // the pin store's FP_RE expects exactly that format
+        const fp = typeof key === "string" && key.startsWith("SHA256:") ? key : `SHA256:${Buffer.from(key).toString("base64")}`;
         const cacheKey = `${opts.host}:${port}:${fp}`;
         if (this.hostKeyCache.get(cacheKey) === "match") {
           done?.(true);

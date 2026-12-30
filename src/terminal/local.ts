@@ -92,6 +92,33 @@ function taskkillTree(pid: number): void {
   }
 }
 
+export /** (stty-fix, ported from pi-web-ui's proven pattern) spawn-time sizing: the rc
+ *  applies stty ONCE inside the session startup - invisible to the user (it
+ *  runs before the prompt, never typed into the shell). The old live-resize
+ *  wrote stty cols/rows into the input line on every dock resize: visible
+ *  garbage repeated on every layout tick (user report: 10+ stty lines). */
+let rcFileCache: string | null = null;
+function ensureRcFile(): string | null {
+  if (rcFileCache !== null) return rcFileCache;
+  try {
+    const { mkdirSync, writeFileSync } = require("node:fs") as typeof import("node:fs");
+    const { tmpdir } = require("node:os") as typeof import("node:os");
+    const p = require("node:path") as typeof import("node:path");
+    const dir = p.join(tmpdir(), "ws-editor-terminal");
+    mkdirSync(dir, { recursive: true });
+    const file = p.join(dir, "rc.sh");
+    const NL = String.fromCharCode(10);
+    const body =
+      "# ws-editor terminal shell integration (generated on server boot)" + NL +
+      "stty cols $WSEDIT_TERM_COLS rows $WSEDIT_TERM_ROWS 2>/dev/null || true" + NL +
+      "kill -s WINCH $$ 2>/dev/null || true" + NL;
+    writeFileSync(file, body, "utf8");
+    rcFileCache = file;
+    return file;
+  } catch {
+    return null;
+  }
+}
 export class LocalSession implements TerminalSession {
   readonly id: string;
   readonly info: TerminalInfo; // replaced wholesale on state change (reassigned, not mutated)
@@ -153,13 +180,15 @@ export class LocalSession implements TerminalSession {
   }
 
   resize(cols: number, rows: number): void {
-    // (planm2 D1 caveat) script(1)/ConPTY tiers expose no TIOCSWINSZ handle to
-    // the server — resize re-applies stty through the shell input line.
-    // (user bug: 'Rstty: command not found') the leading Ctrl-U (kill-line)
-    // erases any partially-typed user input so the stty command can never
-    // concatenate into garbage like "Rstty"
-    if (this.#dead()) return;
-    this.write(`\u0015stty cols ${Math.max(2, Math.floor(cols))} rows ${Math.max(1, Math.floor(rows))}\n`);
+    // (stty-fix, pi-web-ui pattern) resize is INFORMATIONAL for the script tier:
+    // no live-resize channel exists into script.exe's pty, so record the grid
+    // for the next spawn (reset/restart applies it). The old stty-typing made
+    // every dock resize print a visible command line (user report).
+    this.#spawnOpts = {
+      ...this.#spawnOpts,
+      cols: Math.max(2, Math.floor(cols)),
+      rows: Math.max(1, Math.floor(rows)),
+    };
   }
 
   onData(cb: (chunk: string) => void): () => void {
@@ -323,10 +352,26 @@ export class LocalTerminal implements TerminalHub {
     if (bridge.kind === "script") {
       // (planm2 D1) script.exe wraps bash in a real msys pty; POSIX-style path
       const posix = bashPath.replace(/\\/g, "/").replace(/^([A-Za-z]):/, (_m, d) => `/${d.toLowerCase()}`);
+      const rc = ensureRcFile();
+      const inner =
+        rc !== null
+          ? `cd "${workspaceRoot.replace(/\\/g, "/")}" && exec bash --rcfile "${rc.replace(/\\/g, "/")}" -i`
+          : `cd "${workspaceRoot.replace(/\\/g, "/")}" && exec bash -i`;
       child = spawnImpl(
         bridge.exe,
-        ["-q", "-f", "-c", `"${posix}" -i -c "cd \\"${workspaceRoot.replace(/\\/g, "/")}\\"; exec bash"`, "/dev/null"],
-        { windowsHide: true, cwd: workspaceRoot },
+        ["-q", "-f", "-c", `"${posix}" -i -c "${inner}"`, "/dev/null"],
+        {
+          windowsHide: true,
+          cwd: workspaceRoot,
+          // (stty-fix) pi-web-ui pattern: the spawn env carries the session
+          // grid; the rc applies stty once + a self-addressed WINCH (bash
+          // overwrites COLUMNS/LINES at startup, so dedicated vars feed the rc)
+          env: {
+            ...process.env,
+            WSEDIT_TERM_COLS: String(Math.max(2, opts.cols)),
+            WSEDIT_TERM_ROWS: String(Math.max(1, opts.rows)),
+          },
+        } as never,
       );
     } else {
       child = spawnImpl(
