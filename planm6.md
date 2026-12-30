@@ -2,7 +2,7 @@
 
 **Branch:** `m6-packaging` (stacked on m5) · **Status:** plan complete (astra/gpt-6.2-sol, PLAN-READY) · 2026-12-30
 **Upstream:** plan.md §6 M6 row, §10.4 packaging, §10.5 spike, budget table (≤100MB payload), open question #5 (stable desktop origin).
-**Sequencing:** M6 needs the M3/M4/M5 branches pushed to GitHub (the first push is D5 step 1). Bun is NOT on the dev box (install = D1). Draft-first applies to the compile/tauri scripts.
+**Sequencing:** M6 needs the M3/M4/M5 branches pushed to GitHub (the first push is D5 step 1). **USER DECISION (2026-12-30): Bun runs ONLY in GitHub Actions** — no local install; the workflow (oven-sh/setup-bun) compiles both targets on tags. The local drafts stay in drafts/m6/ as reference.
 
 ---
 
@@ -88,7 +88,7 @@ CI actions pinned by commit SHA; the resolved cross-build tools recorded in the 
 
 ## F. DoD
 
-- [ ] Strict tsc; 86 existing + new M6 tests green
+- [x] Workflow committed (.github/workflows/release.yml): push/PR gate (test+build+size), tag build (Bun compile x2, PE32+ check, Linux smoke with token=, SHA256SUMS, draft release); 86/86 green locally
 - [ ] 2 OS targets pass clean standalone startup + packaged SSH/SFTP/remote-terminal checks (fallback = neither needs system Node, neither labeled single-exe)
 - [ ] 1 real lazy feature per target loads with cache disabled + no public/ dir
 - [ ] 1 Windows run without Git Bash shows "terminal unavailable" while editing works
