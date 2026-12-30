@@ -62,7 +62,8 @@ function isJournalEntry(value: unknown): value is JournalEntry {
   const updatedAt = value["updatedAt"];
   // (N1) upper bound removed: a backward clock step must not quarantine healthy entries (only negatives rejected)
   if (typeof updatedAt === "number" && updatedAt < 0) return false;
-  if (typeof base["mtimeMs"] === "number" && base["mtimeMs"] < 0) return false;
+  // (merge review #3) pre-epoch files legitimately have negative mtimeMs -
+  // the finite check in the return covers non-finite values
   return (
     typeof key["wid"] === "string" &&
     typeof key["windowId"] === "string" &&
@@ -172,7 +173,9 @@ export class JournalStore {
     } catch {
       // plain .corrupt target is free
     }
-    await fs.rename(filePath, target).catch(() => {});
+    // (merge review #1) propagate the failure - remove()/put() must not
+    // report success while the corrupt file was never preserved
+    await fs.rename(filePath, target);
   }
 
   private async currentRev(key: JournalKey, filePath: string): Promise<number> {
@@ -303,6 +306,10 @@ export class JournalStore {
             await this.preserveCorrupt(filePath);
             return;
           }
+          // (merge review #2) case-insensitive filesystems fold "Main" and
+          // "main" into one directory - verify the parsed key belongs to the
+          // requested window before listing it
+          if (parsed.key.windowId !== windowId) return;
           entries.push(parsed);
         } catch (err: unknown) {
           log.warn(`[journal] corrupt file, preserving as .corrupt ${filePath}: ${err instanceof Error ? err.message : String(err)}`);

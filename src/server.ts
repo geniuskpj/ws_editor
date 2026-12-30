@@ -111,6 +111,8 @@ export function createApp(
   // (user request) remote stop — the process otherwise has to be hunted down
   // by port/PID. Token-gated (sits after the /api/* gate); the UI double-
   // confirms. Injectable onShutdown keeps the route testable in-process.
+  // (merge review #5 note) this default is TEST-ONLY - the real entrypoint
+  // passes the graceful onShutdown (terminal dispose + hub close, M2)
   const shutdown = hooks.onShutdown ?? (() => process.exit(0));
   app.post("/api/server/shutdown", (c) => {
     log.info("[server] shutdown requested via /api/server/shutdown");
@@ -225,7 +227,9 @@ export function createApp(
           if (real !== full && !real.startsWith(diskRoot + path.sep)) {
             return null; // escaped the root via symlink
           }
-          const data = await readFile(full);
+          // (merge review #6) read from the VERIFIED path - the original could
+          // be swapped between the realpath check and the read (TOCTOU)
+          const data = await readFile(real);
           return new Response(new Uint8Array(data), {
             headers: {
               "content-type": mimeFor(relFile),
