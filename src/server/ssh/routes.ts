@@ -26,6 +26,9 @@ export function attachSshRoutes(
   deps: SshRoutesDeps,
 ): void {
   const { manager, knownHosts, workspaceRouter } = deps;
+  // (merge-gate F4) per-app-instance generations — a module-global map leaked
+  // across app instances and was never cleared on shutdown
+  const generationRegistry = new Map<string, symbol>();
 
   app.post("/api/ssh/connect", async (c: { req: { json: () => Promise<unknown> }; json: (v: unknown, status?: number) => Response }) => {
     const body = ((await c.req.json().catch(() => ({}))) ?? {}) as {

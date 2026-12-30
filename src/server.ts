@@ -133,12 +133,16 @@ export function createApp(
     if (rel === "") throw AppError.badRequest("path required");
     // (ds server #6) stat FIRST: one source of truth for size/mtime (no
     // read-then-stat TOCTOU) + a size cap before slurping into memory
-    const wid = c.req.query("wid") ?? LOCAL_WID;
-    const st = await workspaceRouter.get(wid).stat(rel);
+    // (merge-gate F2/F3) omit = local; malformed = 400; ONE router lookup
+    const widQ = c.req.query("wid");
+    if (widQ !== undefined && widQ === "") throw AppError.badRequest('"wid" must be non-empty when present');
+    const wid = widQ === undefined ? LOCAL_WID : widQ;
+    const adapter = workspaceRouter.get(wid); // (merge-gate F3) one lookup per request
+    const st = await adapter.stat(rel);
     if (st.size > MAX_READ_BYTES) {
       throw new AppError(413, "too_large", "file too large for the editor");
     }
-    const bytes = await workspaceRouter.get(wid).read(rel);
+    const bytes = await adapter.read(rel);
     return c.json({
       wid,
       path: rel,
@@ -154,7 +158,11 @@ export function createApp(
     if (typeof body.text !== "string") throw AppError.badRequest('"text" must be a string');
     // (ds server #7) NaN/Infinity pass typeof-number — reject non-finite base
     const base = typeof body.base === "number" && Number.isFinite(body.base) ? body.base : undefined;
-    const bodyWid = typeof body.wid === "string" && body.wid !== "" ? body.wid : LOCAL_WID;
+    // (merge-gate F2) write/mkdir: omit = local; anything else must be a non-empty string
+    if (body.wid !== undefined && (typeof body.wid !== "string" || body.wid === "")) {
+      throw AppError.badRequest('"wid" must be a non-empty string when present');
+    }
+    const bodyWid = typeof body.wid === "string" ? body.wid : LOCAL_WID;
     const st = await workspaceRouter.get(bodyWid).write(rel, new TextEncoder().encode(body.text), base);
     return c.json({ saved: true, path: rel, size: st.size, mtimeMs: st.mtimeMs });
   });
@@ -170,7 +178,10 @@ export function createApp(
   app.post("/api/ws/mkdir", async (c) => {
     const body = await jsonBody(c);
     const rel = str(body, "path");
-    const mkdirWid = typeof body.wid === "string" && body.wid !== "" ? body.wid : LOCAL_WID;
+    if (body.wid !== undefined && (typeof body.wid !== "string" || body.wid === "")) {
+      throw AppError.badRequest('"wid" must be a non-empty string when present');
+    }
+    const mkdirWid = typeof body.wid === "string" ? body.wid : LOCAL_WID;
     await workspaceRouter.get(mkdirWid).mkdir(rel);
     return c.json({ ok: true, path: rel });
   });

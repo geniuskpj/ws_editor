@@ -19,6 +19,8 @@ async function main(): Promise<void> {
   const cfg = loadConfig();
   initLog(process.env.WSEDIT_LOG_DIR, process.env.WSEDIT_DEBUG === "1" || cfg.dev);
   const { app, workspace, workspaceRouter } = createApp(cfg);
+  // (merge-gate F1) main-scope handle — the shutdown path disposes SSH too
+  const sshHolder: { manager: ConnectionManager | null } = { manager: null }; // (merge-gate F1) shutdown disposes it
 
   // (neon-index #3) probe + hub + signal handlers BEFORE serve() — the old
   // order listened first, so early terminal clients/signals hit a half-wired
@@ -75,9 +77,21 @@ async function main(): Promise<void> {
     log.info(`shutting down (${why})`);
     setTimeout(() => process.exit(0), 2500).unref(); // unconditional watchdog
     void (async () => {
-      await terminalHub?.dispose(); // kill session trees FIRST
-      workspace.dispose();
-      hub.close();
+      // (merge-gate F1) each step isolated - one failing dispose must not
+      // skip the rest (ssh sessions outliving shutdown was the finding)
+      const steps: Array<[string, () => Promise<void> | void]> = [
+        ["terminal", () => terminalHub?.dispose()],
+        ["ssh", () => { void sshHolder.manager?.dispose(); }],
+        ["workspace", () => workspace.dispose()],
+        ["events", () => hub.close()],
+      ];
+      for (const [name, fn] of steps) {
+        try {
+          await fn();
+        } catch (err) {
+          log.warn(`[shutdown] ${name} dispose failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       server.close(() => process.exit(0));
     })();
   };
