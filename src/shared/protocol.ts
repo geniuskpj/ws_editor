@@ -19,12 +19,17 @@ export type TermServerFrame =
   | { t: "state"; id: string; s: unknown }
   | { t: "pong" };
 
-// --- /api/ws/fs-events (M0) ---
-export type FsClientFrame = { t: "subscribe"; wid: string };
+// --- /api/ws/events (M0/M1: wid-multiplexed, per-wid monotonic seq) ---
+export type EventsClientFrame =
+  | { t: "subscribe"; wid: string }
+  | { t: "unsubscribe"; wid: string }
+  | { t: "ping" };
 
-export type FsServerFrame =
-  | { t: "change"; wid: string; path: string; kind: "change" | "rename" }
-  | { t: "transport"; wid: string; transport: "ssh" | "agent"; status: string; error?: string };
+export type EventsServerFrame =
+  | { wid: string; type: "fs"; seq: number; payload: { path: string; kind: "change" | "rename" } }
+  | { wid: string; type: "resync"; seq: number }
+  | { wid: string; type: "pong" }
+  | { wid: string; type: "transport"; transport: "ssh" | "agent"; status: string; error?: string };
 
 // --- workspace ids (M0 ships the local workspace only) ---
 export const LOCAL_WID = "local";

@@ -74,6 +74,51 @@ test("scaffold smoke SC-01..08", async (t) => {
   // containment 403 over HTTP
   assert.equal((await fetch(`${base}/api/ws/file?path=../outside.txt`, auth)).status, 403);
 
+  // journal REST round-trip (planm1.md §4): raw body + base64url meta header
+  const meta = Buffer.from(
+    JSON.stringify({ path: "jr.txt", mtimeMs: 1, size: 3, sha256: null, cursor: 0, scroll: 0 }),
+  ).toString("base64url");
+  const jput = await fetch(`${base}/api/journal/entry?wid=local&windowId=win-test`, {
+    ...auth,
+    method: "PUT",
+    headers: { authorization: "Bearer test-token", "content-type": "text/plain", "x-wsed-meta": meta },
+    body: "abc",
+  });
+  assert.equal(jput.status, 200);
+  assert.equal((await jput.json() as { rev: number }).rev, 1);
+  const jlist = await fetch(`${base}/api/journal/entries?wid=local&windowId=win-test`, auth);
+  assert.equal((await jlist.json() as { entries: unknown[] }).entries.length, 1);
+  const jdel = await fetch(`${base}/api/journal/entry?wid=local&windowId=win-test&path=jr.txt&rev=1`, {
+    ...auth,
+    method: "DELETE",
+  });
+  assert.equal(jdel.status, 200);
+  assert.equal((await jdel.json() as { removed: boolean }).removed, true);
+  // idempotent re-delete after removal -> 200 (glm G7: intent already recorded)
+  const jdel2 = await fetch(`${base}/api/journal/entry?wid=local&windowId=win-test&path=jr.txt&rev=1`, {
+    ...auth,
+    method: "DELETE",
+  });
+  assert.equal(jdel2.status, 200);
+  assert.equal((await jdel2.json() as { removed: boolean }).removed, true);
+
+  // (user request) remote shutdown: gated POST fires the injected hook
+  {
+    let stopped = false;
+    const stoppedApp = createApp(cfg, { onShutdown: () => { stopped = true; } }).app;
+    const sserver = serve({ fetch: stoppedApp.fetch, port: 0, hostname: "127.0.0.1" });
+    await new Promise<void>((r) => sserver.once("listening", r));
+    const sbase = `http://127.0.0.1:${(sserver.address() as AddressInfo).port}`;
+    const noAuth = await fetch(`${sbase}/api/server/shutdown`, { method: "POST" });
+    assert.equal(noAuth.status, 401); // gate protects the destructive route
+    const yes = await fetch(`${sbase}/api/server/shutdown`, { ...auth, method: "POST" });
+    assert.equal(yes.status, 200);
+    assert.deepEqual((await yes.json()) as { stopping: boolean }, { stopping: true });
+    await new Promise((r) => setTimeout(r, 250)); // the hook fires deferred (response-first)
+    assert.equal(stopped, true);
+    sserver.close();
+  }
+
   // SC-08 embedded UI in packaged mode
   assets["/index.html"] = Buffer.from("<html>wsedit-embedded</html>").toString("base64");
   t.after(() => {

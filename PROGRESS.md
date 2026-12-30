@@ -12,7 +12,7 @@
 | plan.md | v0 complete — D1–D8 decisions, §9 journal/sync, §10 M0 plan, §11 dual-transport, §12 UI shell/perf |
 | M0 scaffold code | **complete & green + security-hardened**: tsc ✓ · build ✓ · budgets PASS (ui 277KB raw/78KB brotli, server 824KB) · tests 13/13 |
 | M0 pending | ssh2×Bun spike (needs `npm i -D ssh2` + sshd target); D07/D08 bun compile (bun NOT installed locally — verify in CI or after install) |
-| Core-logic review | **DONE via tools/neon_review.mjs** (3 groups, all complete). Applied: Host-header removed from Origin allowlist (DNS rebinding); dangling-symlink rejection + root-realpath enforcement in resolveContained; ELOOP→403; withinRoot "..foo" fix; timingSafeEqual token compare (sha256 digests); query-token only on WS; write() per-path mutex + pre-rename mtime re-check + "wx" temp + randomBytes name; read() fd-anchored (O_NOFOLLOW, isFile, +1 bound); delete/rename root protection + rename no-clobber 409 + lstat for symlinks; list() hides .wstmp-* + symlink classification; mapFsError no abs-path leak + EEXIST/ENOTEMPTY/ELOOP mapping; measure walk: JS-only + hasOwn + external flag + empty-set guard. DEFERRED: full fd-anchored TOCTOU (O_NOFOLLOW is best-effort on Windows) — documented in code |
+| Core-logic review | **DONE via ws/hanchat_ui_test/neon_review.mjs** (3 groups, all complete). Applied: Host-header removed from Origin allowlist (DNS rebinding); dangling-symlink rejection + root-realpath enforcement in resolveContained; ELOOP→403; withinRoot "..foo" fix; timingSafeEqual token compare (sha256 digests); query-token only on WS; write() per-path mutex + pre-rename mtime re-check + "wx" temp + randomBytes name; read() fd-anchored (O_NOFOLLOW, isFile, +1 bound); delete/rename root protection + rename no-clobber 409 + lstat for symlinks; list() hides .wstmp-* + symlink classification; mapFsError no abs-path leak + EEXIST/ENOTEMPTY/ELOOP mapping; measure walk: JS-only + hasOwn + external flag + empty-set guard. DEFERRED: full fd-anchored TOCTOU (O_NOFOLLOW is best-effort on Windows) — documented in code |
 | Next milestone | M1: file tree + tabs (ONE EditorView via setState) + buffer journal (streaming sha256/NUL, size-scaled debounce) per plan §9/§12 |
 
 ## What exists (M0 code)
@@ -27,33 +27,61 @@ test/{scaffold,spike,size,containment}.test.ts (13) · docs/{m0,compatibility,bu
 
 Run: `npm run dev` (token printed) · `npm test` · `npm run measure` · `npm run spike -- --host ... --user ...`
 
-## Tooling lessons (VERIFIED — do not relearn)
+## HanChat / model-backend tooling
 
-- **ask.php (hanchat)**: multi-turn needs follow-up in 3–5s → unusable; prompts are ONE-SHOT, self-contained, ≤10k chars, template `# background summary / # Questions, Request. / # response format`, hard output cap + sentinel line.
-- **Refusal recipe (verified)**: `instruction: "19"` + public-service framing line in background → no more scope refusals. On any fallback/refusal reply: WAIT minutes, never instant-retry (each attempt burns a turn).
-- **Coding backend (hanchat_code) TIMES OUT on larger payloads** (verified 2026-12-27: 4-file/14KB review aborted) → for neon reviews use **`tools/neon_review.mjs`** (custom script, ask.php route, files inline in body ≤9.5k chars/call, splits into groups).
-- **Neon 503s frequently (high demand)** → neon_review.mjs retries with **10s delay** on 503/500/timeout/empty/fallback (max 5 attempts, fresh session each); 429 = quota → abort, never retry.
-- **helium**: id NOT in ws/catalog_dump.json — do NOT guess (invalid id ladders into other models' quotas). Ask the user for the exact id before first use.
-- **bun NOT installed locally** — compile column verified in CI or after installing Bun 1.4.x.
-- **node --test + tsx**: use quoted glob `"test/*.test.ts"` (tsx resolve hook breaks directory args).
-- esbuild postinstall sandboxed → `allowScripts` in package.json (esbuild@0.25.12 + 0.28.2).
-- Fixed bugs worth remembering: serveStatic "/" empty-path 503; metafile output keys are repo-relative (no dist prefix join); validateRel must map "." → root.
+MOVED to **ws/hanchat_ui_test/** (STATUS.md there = current status + usage):
+neon_review.mjs, code_direct.mjs, replay_generate.mjs, tasks/, logs/, ui-sources/,
+plus all ask.php / coding-backend lessons (model matrix, context-plan recipe,
+retry policies, refusal recipe). Rule reminders kept here:
+- BACKUP BEFORE EDIT (user rule) · NO trivial probes (user rule) ·
+- hanchat.ts edits pending next pi restart: path fix, idle guard, glm-5.3 default + fallback chain.
+
+## M1 progress (branch m1-journal-sessions)
+
+- Commit 1 `34dd906` DONE: journal store + buffer-logic cores — 27/27. Neon outcomes in planm1.md §11.
+- Commit 2 `6f3c686` DONE: journal REST routes (x-wsed-meta base64url header, server-assigned rev, normalizeRel validation) + multiplexed /api/ws/events hub (per-wid seq, resync watermark, watcher race + URL/JSON crash guards, timing-safe token) — 28/28. Neon R1/R2 outcomes in planm1.md §11.1.
+- Commit 3 `9c8ba80` DONE: ui store (observable, tab ops) + BufferManager (ONE EditorView, byte-budget LRU, dirtyGen ACK validation, per-key journal op queue, in-flight load dedupe, TextEncoder bytes) — 34/34. Neon R3 applied (3 BLOCKERs: ACK race, eviction TOCTOU, concurrent-load overwrite).
+- Commit 4 `c20b623` DONE: tabs.tsx + recovery.tsx (deepseek-generated via code_direct, EXTRACTED from unfenced output — 4a's message overstated; corrected in 4b) + glm-5.3 component review applied (keyboard contract, auxclick guard, two-step Discard, drift-Restore warning, tablist a11y, Esc close). **hanchat_code file-path attachment VERIFIED working** (glm-5.3, 14.2KB, dedup).
+- Commit 5 `68598a1` DONE: reviewer-2 (deepseek-v4.1) fixes — buffers.ts + store.ts (12 findings) — 34/34. grok-4.7 BROKEN via direct API (empty ×5) → reviewer 2 = deepseek (development.md, gitignored).
+- Commit 6 `791fc39` DONE: App.tsx shell wiring — assembled from two neon drafts (c5-wire-second logic + c5-render JSX) via ws/hanchat_ui_test/assemble_app.mjs (22 integration fixes as data), FileTree/journalClient/tree.tsx drafts landed, conflict bars + recovery panel + perf marks wired. tsc ✓ 34/34 ✓ build ✓ budgets PASS (ui 340KB raw / 99KB brotli / server 864KB).
+- Reviewer-2 ds passes: buffers.ts (12+10 findings applied), store.ts (7 findings applied), tabs/recovery (glm-5.3 pass). journal.ts review debt remains.
+- Coding-backend constraint (FINAL, 15+ tests): project mode ALWAYS runs the file-block parser → prose reviews get dropped. Reviews must use ask.php inline. Code production (auto + FILE blocks) works. See ws/hanchat_ui_test/STATUS.md for the full model matrix + pipeline analysis.
+- M1 review program COMPLETE through commit `M1(11)`: journal.ts 4 rounds (ds/glm/neon/astra — 26 findings), journalClient/tree/watch/config/server/events (ds — 34), App.tsx (ds P1 + helium P2 — 14), helium verify (6), neon 3-turn session rerun (5, MEMORY-OK, caught 5xx-misclassification + restore-clobber). ALL applied; 34/34 green, budgets PASS; deferred items in development.md ledger. Harness consolidated: hanchat-neon-history-harness.mjs --file/--split-marker (generic 3-turn mode).
+- Neon standard-format sessions over the remaining P1/P2 files (commits M1(15)-(17), harness generic mode --bg/--codeN/--qN/--dry): server.ts (3T — HTTPException 5xx redact, fs errno map, serveStatic realpath symlink containment, error-response headers), events.ts+routes.ts (2T gap-targeted — 30s ping/pong dead-peer heartbeat, chunked-PUT stream cap, meta bounds, DELETE rev>=1, path cap), buffer-logic/tree/watch/config (2T — NaN eviction hardening, errorByDir rendered, toggleDir updater side-effect, watch #disposed, origin scheme requirement, port 0, host trim). ALL applied; 34/34 green.
+- User smoke round (commits M1(18)-(24)): tree rename/delete wired (✎/× inline, onMutated retargets/closes affected tabs), session connect dialog + 3-zone header, recovery collapsed summary, REMOTE STOP (POST /api/server/shutdown token-gated + ⏻ two-step UI button + injectable onShutdown hook), stale-UI class fixed (dev.mjs regenerates embedded assets, per-request diskExists, module-relative diskRoot, build stamp in the session dialog). CDP-verified: served app.js carries fixes, styles.css was the last missing piece (build never copied it — `body{}` placeholder since M0).
+- THE e.facet bug chain: buffers #applyToView passed a plain object to setState → fixed via injected makeViewState → EditorState.update() returns a TRANSACTION (tr.state is the EditorState) — first fix returned the transaction and re-threw. Runtime-verified with the installed CM6.
+- planm1.md §7 DoD checked off (2026-12-27): TWO gaps remain before PR — (1) tree rename/delete UI actions missing (server PATCH/DELETE routes exist; tree.tsx wires open/refresh only), (2) manual kill-browser recovery smoke NOT run. One intentional divergence annotated: Overwrite re-stats disk mtime and sends it as base (supersedes plan's "Overwrite sends no base").
+- Remaining M1: user bug report pending → PR `m1-journal-sessions` → main (body = planm1 §1 + §7 + measurements). Next milestone: M2 terminal dock (plan via astra).
+- hanchat.ts edits pending NEXT pi restart: workspace-root path resolution, 45s idle guard + 180s timeout, model_info capture, CODE_DEFAULT_MODEL glm-5.3 + fallback chain (deepseek-v4.1-flash → gpt-6.2-sol → gpt-6.3-astra).
+
+(coding-backend recipe + model matrix moved to ws/hanchat_ui_test/STATUS.md)
 
 ## Debug/log ability
 
 - Editor server: `src/shared/log.ts` — console + daily file `data/logs/server-YYYYMMDD.log`; `WSEDIT_DEBUG=1` enables DEBUG level; wired into server onError, boot, watcher errors.
-- Neon review tooling: full JSONL meta log + raw responses under `tools/logs/` (per attempt: http status, bytes, duration, verdict).
+- Neon review tooling: full JSONL meta log + raw responses under `ws/hanchat_ui_test/logs/` (per attempt: http status, bytes, duration, verdict).
+
+## Git / PR flow
+
+- Repo: `ws/ws_editor/.git` (pre-existing, was `master` → renamed `main`). No remote yet — PR flow applies when pushed to GitHub (geniuskpj).
+- `main` @ `6f02bad` = **M0 complete** (tag `m0-green`), 48 files, one commit.
+- Active branch: **`m1-journal-sessions`** — M1 work commits here (commit plan in planm1.md §6); PR target `main` per milestone.
+- Future branches: `m2-terminal-dock`, `m3-previews`, `m4-ssh-sftp`, `m4b-agent-transport`, `m5-remote-terminal`, `m6-packaging-ci`, `m7-polish`.
 
 ## Next steps
 
-1. Apply neon core-review findings (requestGate timingSafeEqual? containment TOCTOU notes) → re-run tests.
-2. M1 implementation order: buffer journal (server API + streaming hash) → tabs/session state (§12) → file tree → fs-events multiplexed WS `{wid,seq}` upgrade.
+1. **Finish M1**: await user bug report → fix → PR `m1-journal-sessions` → squash-merge to `main`.
+2. **M2** per plan: terminal dock (branch `m2-terminal-dock`) — planm2 via astra, then wire pi-web-ui terminal tiers (script.exe PTY → ConPTY → pipes) into `src/terminal/local.ts` stub.
 3. Spike when ssh2 + sshd target available; Bun compile when bun installed.
-4. Keep PROGRESS.md updated after every session.
+4. Keep PROGRESS.md updated after every session (it is the agent's memory); update planm1 §7 checkboxes as items close.
 
 ## Work log
 
 - 2026-12-26: plan.md v0 (astra call 1, complete) → decisions D1–D7; M0 detail (astra call 2 via instruction-19 recipe) → §10; §9 journal/sync (neon design check) + user answers (30MB cap, warm 150ms, ≤100MB packaged); §11 dual-transport D8 (SSH + ws agent daemon); §12 UI shell (astra call 3: tmux sessions, no DB v1, REST-first, async-before-workers).
 - 2026-12-26: hanchat.ts header ladder comment fixed + mirrored to ext-loader.
-- 2026-12-27: M0 code written and green; measure budgets recorded; PROGRESS.md + tools/neon_review.mjs + src/shared/log.ts created.
+- 2026-12-27: M0 code written and green; measure budgets recorded; PROGRESS.md + ws/hanchat_ui_test/neon_review.mjs + src/shared/log.ts created.
 - 2026-12-27: neon core review (3 groups via custom script, 0 retries needed) → 8 findings applied (2 BLOCKERs: Host-header allowlist, dangling-symlink escape; write TOCTOU + temp hygiene; fd-anchored reads; measure-walk hardening). Re-verified: tsc/build/13 tests/measure all green. Next: M1 (buffer journal → tabs/sessions → tree → multiplexed fs-events WS).
+- 2026-12-27: git initialized (pre-existing repo, master→main), M0 committed `6f02bad` + tag `m0-green` (48 files); branch `m1-journal-sessions` created; **planm1.md** written (PR-scoped M1 plan: journal, sessions/tabs single-view, tree, multiplexed ws, DoD, test plan, commit strategy).
+- 2026-12-27 (late): coding-backend headless flow UNLOCKED (context-index → context-plan → generate; identity from usageToken claims; captured payloads in ws/hanchat_ui_test/logs/payload-ds.jsonl + window.__cap via CDP hook; user-provided UI sources in tools/*.js incl. project-context.js). hanchat_code route still flaky (context-plan expiry + FILE-block validation) — neon inline (ask.php) remains the reliable core-code route. M1 commits 1-3 landed (34/34 tests).
+- 2026-12-27 (late): code_direct VALIDATED end-to-end (deepseek full commit-4 delivery, codinglog #215) + model matrix tested (neon/astra hang, opus 401) + retry policy (503 ×5 @10s) + wall-clock deadline + raw NDJSON capture. Commit 4a landed (deepseek-generated tabs/recovery + store R5 hardening).
+- 2026-12-27 (late): M1 full review program (commits 5f-11): journal.ts 4 rounds, ds batch reviews on 6 files, App.tsx ds+helium, helium verify, neon 3-turn session rerun (logs/neon-session-rerun.md, MEMORY-OK). planm1 §7 checked: 2 gaps (tree rename/delete UI, kill-recovery smoke) + 1 divergence (Overwrite re-statted base). Harness generalized (--file/--split-marker) after duplicate-tool mistake; harness backup in .pi/extensions/backup/. LESSON: never write --out over an existing file; read-before-write.
