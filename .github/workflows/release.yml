@@ -158,7 +158,6 @@ jobs:
               '}' > src-tauri/tauri.conf.json
             printf '%s' 'fn main() { tauri_build::build() }' > src-tauri/build.rs
             printf '%s' \
-              '// toolchain probe: initializes Tauri, spawns NOTHING' \
               '#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]' \
               'fn main() {' \
               '  tauri::Builder::default().run(tauri::generate_context!())' \
