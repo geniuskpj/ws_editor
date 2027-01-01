@@ -7,7 +7,7 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn find_server_exe() -> Option<std::path::PathBuf> {
     // the packaged layout: the server exe sits NEXT TO the shell
@@ -65,8 +65,8 @@ fn spawn_server() -> Result<(std::process::Child, String), String> {
         }
     });
 
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let port = match rx.recv_timeout(deadline) {
+    let timeout = Duration::from_secs(15); // (compile fix) recv_timeout takes a Duration, not an Instant
+    let port = match rx.recv_timeout(timeout) {
         Ok(p) => p,
         Err(_) => {
             let _ = child.kill();
