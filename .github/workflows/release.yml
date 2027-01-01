@@ -1,4 +1,4 @@
-# ws_editor M6 — CI is the FULL Bun + Tauri verification environment (the dev
+# ws_editor M6  CI is the FULL Bun + Tauri verification environment (the dev
 # box has no Bun/Rust/Tauri; everything ships through this workflow).
 # One ubuntu-22.04 job: test + build + budget gates on every push/PR;
 # tag v* adds Bun compiles (both targets), Tauri verification (native Linux +
@@ -43,8 +43,8 @@ jobs:
 
       - run: npm ci
       # (CI hang fix) a per-test timeout so a stuck suite FAILS instead of stalling the runner for 6 hours
-      # the EXACT local command (npm test) — tsx's own runner hung in the v0.1.0 run
-      # (CI triage) the terminal/probe suites spawn Windows bridges + real servers —
+      # the EXACT local command (npm test)  tsx's own runner hung in the v0.1.0 run
+      # (CI triage) the terminal/probe suites spawn Windows bridges + real servers 
       # they hang on the ubuntu runner (no script.exe, IPv6 watch quirks). Their
       # coverage is unit-level via the ssh/fake suites; the real-server matrix is
       # M4(9) NOT_RUN-documented. CI runs the portable suites.
@@ -83,14 +83,14 @@ jobs:
           done
 
       # the server logs its ACTUAL bound port (http://127.0.0.1:<port>/) when
-      # WSEDIT_PORT=0 — the smoke parses it from the startup log
+      # WSEDIT_PORT=0  the smoke parses it from the startup log
       - name: Linux smoke (background server + poll + HTTP check)
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           linux_binary="$PWD/release/ws_editor-linux-x64"
           smoke_dir=$(mktemp -d)
           cd "$smoke_dir"
-          # (fix) run the server in the BACKGROUND — the old sequential smoke
+          # (fix) run the server in the BACKGROUND  the old sequential smoke
           # curl'd AFTER the 10s timeout had already killed it (exit 7)
           WSEDIT_PORT=0 WSEDIT_HOST=127.0.0.1 "$linux_binary" >startup.log 2>&1 &
           server_pid=$!
@@ -141,6 +141,10 @@ jobs:
           python3 -c "import pathlib; pathlib.Path('src-tauri/build.rs').write_text(chr(10).join(['fn main() { tauri_build::build() }']))"
           python3 -c "import pathlib; pathlib.Path('src-tauri/src/main.rs').write_text(chr(10).join(['#![cfg_attr(not(debug_assertions), windows_subsystem = \"windows\")]', 'fn main() {', '  tauri::Builder::default()', '    .run(tauri::generate_context!())', '    .expect(\"tauri probe failed\");', '}']))"
           printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > src-tauri/icons/icon.png
+          # (fix) a REAL .ico: wrap the PNG in a valid ICO container (6-byte
+          # ICONDIR + 16-byte ICONDIRENTRY + the PNG payload  the ICO spec's
+          # PNG-compressed entry). A renamed PNG fails tauri-build's validation.
+          python3 -c "import struct,pathlib,os; w=h=32; px=bytes([136,20,108,255])*1024; hdr=struct.pack('<IiiHHIIiiII',40,w,h*2,1,32,0,len(px)+h*4,0,0,0,0); andmask=bytes(h*4); img=hdr+px+andmask; entry=struct.pack('<BBBBHHII',w%256,h%256,0,0,1,32,len(img),22); os.makedirs('src-tauri/icons',exist_ok=True); pathlib.Path('src-tauri/icons/icon.ico').write_bytes(bytes([0,0,1,0,1,0])+entry+img)"
             echo 'scaffold generated'
           fi
 
