@@ -89,7 +89,7 @@ CI actions pinned by commit SHA; the resolved cross-build tools recorded in the 
 
 ## F. DoD
 
-- [x] Workflow committed (.github/workflows/release.yml): push/PR gate (test+build+size), tag build (Bun compile x2, PE32+ check, Linux smoke with token=, SHA256SUMS, draft release); 86/86 green locally
+- [x] Workflow LIVE: v0.1.0 (11min, 2 iterations) and v0.2.0 (8min, GREEN END-TO-END incl. TAURI) — both targets compiled, Linux smoke passed (background+poll), PE32+ verified, SHA256SUMS + draft release created. Tauri build SUCCESS on the v0.2.0 run (the earlier failure was the missing icon/frontendDist in the scaffold). 86/86 green locally
 - [ ] 2 OS targets pass clean standalone startup + packaged SSH/SFTP/remote-terminal checks (fallback = neither needs system Node, neither labeled single-exe)
 - [ ] 1 real lazy feature per target loads with cache disabled + no public/ dir
 - [ ] 1 Windows run without Git Bash shows "terminal unavailable" while editing works
