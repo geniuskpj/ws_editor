@@ -33,10 +33,10 @@ cargo = [
     "edition = " + DQ + "2021" + DQ,
     "",
     "[build-dependencies]",
-    "tauri-build = { version = 2, features = [] }",
+    "tauri-build = { version = " + DQ + "2" + DQ + ", features = [] }",
     "",
     "[dependencies]",
-    "tauri = { version = 2, features = [] }",
+    "tauri = { version = " + DQ + "2" + DQ + ", features = [] }",
 ]
 conf_compact = ('{"productName":"ws_editor","version":"0.1.0",'
                 '"identifier":"dev.wseditor.shell",'
