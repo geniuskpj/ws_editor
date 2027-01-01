@@ -1127,6 +1127,16 @@ return (
         }}
       />
       <div class="main-col">
+        <select
+          class="split-select"
+          aria-label="right pane"
+          value={splitRight}
+          onChange={(e) => setSplit((e.currentTarget as HTMLSelectElement).value as SplitRight)}
+        >
+          <option value="none">no split</option>
+          <option value="preview">preview</option>
+          <option value="editor">second pane</option>
+        </select>
         <Tabs
           tabs={storeState.tabs}
           activePath={storeState.activePath}
@@ -1145,6 +1155,10 @@ return (
             <>
               <div
                 class="split-divider"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="resize the split (arrow keys)"
+                tabIndex={0}
                 title="drag to resize the split"
                 onPointerDown={(ev) => {
                   if (ev.button !== 0) return;
@@ -1168,13 +1182,30 @@ return (
                   setPaneDragging(false);
                   (ev.currentTarget as HTMLElement).releasePointerCapture(ev.pointerId);
                 }}
+                onKeyDown={(ev) => {
+                  // (astra UI#4) keyboard resizing: ArrowLeft/Right ±2%
+                  const step = ev.key === "ArrowLeft" ? -0.02 : ev.key === "ArrowRight" ? 0.02 : 0;
+                  if (step === 0) return;
+                  ev.preventDefault();
+                  const ratio = Math.max(0.25, Math.min(0.75, splitRatio + step));
+                  setSplitRatio(ratio);
+                  localStorage.setItem('wsed.split.ratio', String(ratio));
+                }}
               />
               {splitRight === "preview" && (() => {
                 const active = storeState.activePath;
                 const activeWid = storeState.activeWid;
                 const ext = active ? (active.split('.').pop() ?? '').toLowerCase() : '';
                 const kind = ext === 'md' || ext === 'markdown' ? 'markdown' : ext === 'html' || ext === 'htm' ? 'html' : null;
-                if (!active || !kind) return null;
+                // (astra UI#3) no target → an explanatory panel, never a bare divider
+                if (!active || !kind) {
+                  return (
+                    <div class="editor-host-second preview-empty">
+                      <div>Open a Markdown or HTML file to preview it here.</div>
+                      <button type="button" class="preview-btn" onClick={() => setSplit("none")}>close split</button>
+                    </div>
+                  );
+                }
                 const rec = buffers.record(activeWid, active);
                 return (
                   <PreviewPane
@@ -1190,7 +1221,7 @@ return (
               })()}
               {splitRight === "editor" && (
                 <div class="editor-host editor-host-second" style={{ width: ((1 - splitRatio) * 100) + "%", flex: "none" }}>
-                  <div class="second-pane-note">second editor pane (read-only preview of the next tab)</div>
+                  <div class="second-pane-note">The second editor pane is not available yet — open files in the left editor.</div>
                 </div>
               )}
             </>

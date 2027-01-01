@@ -359,6 +359,9 @@ export function TerminalDock({ onCloseSession }: DockProps) {
           })}
         </div>
 
+        {sessions.length === 0 && (
+          <div class="dock-empty">no terminal sessions — press + new to open one</div>
+        )}
         <button
           type="button"
           className="dock-action"
