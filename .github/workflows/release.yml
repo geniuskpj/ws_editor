@@ -179,18 +179,26 @@ jobs:
         continue-on-error: true # only runs when the cargo build above succeeded
         run: |
           python3 - <<'PY'
-          import struct
-          p = 'src-tauri/target/x86_64-pc-windows-msvc/release/ws-editor-shell.exe'
+          import struct, glob, os
+          # (diagnostic) list EVERYTHING cargo-xwin emitted — the exe name/layout
+          # was guessed; the assert failure means the guess was wrong
+          for f in sorted(glob.glob('src-tauri/target/x86_64-pc-windows-msvc/release/*')):
+              size = os.path.getsize(f) if os.path.isfile(f) else -1
+              head = open(f, 'rb').read(2) if os.path.isfile(f) else b''
+              print(f'  {f} ({size}B) head={head!r}')
+          candidates = glob.glob('src-tauri/target/x86_64-pc-windows-msvc/release/*.exe')
+          assert candidates, 'no .exe emitted by cargo xwin — see the listing above'
+          p = candidates[0]
           data = open(p, 'rb').read()
-          assert data[:2] == b'MZ', 'missing DOS MZ signature'
+          assert data[:2] == b'MZ', f'{p}: missing DOS MZ signature'
           pe = struct.unpack_from('<I', data, 0x3c)[0]
-          assert data[pe:pe+4] == b'PE' + bytes([0, 0]), 'missing PE signature'
+          assert data[pe:pe+4] == b'PE' + bytes([0, 0]), f'{p}: missing PE signature'
           machine = struct.unpack_from('<H', data, pe + 4)[0]
           optional = struct.unpack_from('<H', data, pe + 24)[0]
           subsystem = struct.unpack_from('<H', data, pe + 24 + 68)[0]
-          assert machine == 0x8664, f'not x86-64: {machine:#x}'
-          assert optional == 0x20b, f'not PE32+: {optional:#x}'
-          assert subsystem == 2, f'not a Windows GUI executable: {subsystem}'
+          assert machine == 0x8664, f'{p}: not x86-64'
+          assert optional == 0x20b, f'{p}: not PE32+'
+          assert subsystem == 2, f'{p}: not a Windows GUI executable'
           print(f'validated {p}: PE32+ x86-64, Windows GUI subsystem')
           PY
 
@@ -201,8 +209,8 @@ jobs:
           mkdir -p release/tauri release/docs
           # (neon F-T2.2) legal artifacts — THIRD-PARTY-NOTICES ships; LICENSE is
           # the user's choice (no LICENSE file exists yet — flagged to them)
-          if [ -f THIRD-PARTY-NOTICES.md ]; then cp THIRD-PARTY-NOTICES.md release/; fi
-          if [ -f LICENSE ]; then cp LICENSE release/; fi
+          cp THIRD-PARTY-NOTICES.md release/
+          cp LICENSE release/
           # (neon F1.2) docs + env FIRST — a missing tauri binary must not skip
           # the legal/config artifacts
           cp .env.example release/
@@ -221,7 +229,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         working-directory: release
         run: |
-          for f in ws_editor-windows-x64.exe ws_editor-linux-x64 .env.example docs/remote.md docs/terminal.md docs/README-release.md; do
+          for f in ws_editor-windows-x64.exe ws_editor-linux-x64 .env.example LICENSE THIRD-PARTY-NOTICES.md docs/remote.md docs/terminal.md docs/README-release.md; do
             [ -f "$f" ] && sha256sum "$f" >> SHA256SUMS.txt
           done
           cat SHA256SUMS.txt
