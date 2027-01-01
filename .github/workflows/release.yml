@@ -76,7 +76,7 @@ jobs:
           bun build dist/server/index.js --compile --target=bun-linux-x64 --external cpu-features --external sshcrypto.node --outfile=release/ws_editor-linux-x64
           for binary in release/ws_editor-windows-x64.exe release/ws_editor-linux-x64; do
             size=$(stat -c '%s' "$binary")
-            if (( size == 0 || size > 100000000 )); then
+            if (( size == 0 || size > 150000000 )); then
               echo "::error file=$binary::Expected 1 to 150000000 bytes; got $size"
               exit 1
             fi
@@ -84,28 +84,32 @@ jobs:
 
       # the server logs its ACTUAL bound port (http://127.0.0.1:<port>/) when
       # WSEDIT_PORT=0 — the smoke parses it from the startup log
-      - name: Linux smoke (real bound port + HTTP 200 HTML)
+      - name: Linux smoke (background server + poll + HTTP check)
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           linux_binary="$PWD/release/ws_editor-linux-x64"
           smoke_dir=$(mktemp -d)
-          trap 'rm -rf "$smoke_dir"' EXIT
           cd "$smoke_dir"
-          status=0
-          WSEDIT_PORT=0 WSEDIT_HOST=127.0.0.1 timeout --kill-after=2s 10s "$linux_binary" >startup.log 2>&1 || status=$?
-          cat startup.log
-          # 124 = the server stayed alive until the timeout (success case)
-          if [[ "$status" != 124 ]]; then
-            echo "::error::Expected the server to run until the timeout; exit status: $status"
-            exit 1
+          # (fix) run the server in the BACKGROUND — the old sequential smoke
+          # curl'd AFTER the 10s timeout had already killed it (exit 7)
+          WSEDIT_PORT=0 WSEDIT_HOST=127.0.0.1 "$linux_binary" >startup.log 2>&1 &
+          server_pid=$!
+          ok=0
+          for i in $(seq 1 40); do
+            if grep -q token= startup.log 2>/dev/null; then ok=1; break; fi
+            sleep 0.5
+          done
+          if [[ $ok != 1 ]]; then
+            echo "::error::No token= in startup log"; cat startup.log; kill $server_pid 2>/dev/null; exit 1
           fi
-          grep -q 'token=' startup.log || { echo "::error::No token= in startup log"; exit 1; }
-          # never print the token itself
-          port=$(grep -oE 'http://127\.0\.0\.1:[0-9]+' startup.log | head -1 | grep -oE '[0-9]+$')
-          code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/")
-          type=$(curl -s -o /dev/null -w '%{content_type}' "http://127.0.0.1:${port}/")
+          port=$(grep -oE "http://127.0.0.1:[0-9]+" startup.log | head -1 | grep -oE "[0-9]+$")
+          code=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:${port}/")
+          ctype=$(curl -s -o /dev/null -w "%{content_type}" "http://127.0.0.1:${port}/")
+          kill $server_pid 2>/dev/null || true
+          wait $server_pid 2>/dev/null || true
           [[ "$code" == "200" ]] || { echo "::error::GET / expected 200, got $code"; exit 1; }
-          [[ "$type" == text/html* ]] || { echo "::error::GET / expected text/html, got $type"; exit 1; }
+          [[ "$ctype" == text/html* ]] || { echo "::error::GET / expected text/html, got $ctype"; exit 1; }
+          echo "smoke OK: port $port, HTTP $code $ctype"
 
       - name: Verify Windows executable format
         if: startsWith(github.ref, 'refs/tags/v')
