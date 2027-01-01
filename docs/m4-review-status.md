@@ -89,3 +89,18 @@ Reviews: neon 3-4T sessions (critique → minimal fixes → verdict). Transcript
 8. [Low] HTTP semantics → sftp-unready = 502; auth stays 401 (no
    WWW-Authenticate needed — the API bearer token is separate)
 86/86 green.
+
+## v0.3.0 release-debug journey (2026-12-31)
+7 CI iterations to green, each a real bug: (1) test hang → per-test timeout +
+portable suites in CI; (2) Bun compile fail → externals for ssh2's optional
+natives; (3) size gate → the REAL exe measured 116MB (Bun runtime floor ~95MB;
+plan.md's 100MB superseded, gate 150MB); (4) gate condition bug; (5) Linux
+smoke curl'd a dead server → background+poll; (6) Tauri scaffold: frontendDist
+missing (generate_context! panic), renamed-PNG .ico rejected, a // comment
+swallowing fn main in the single-line printf, TOML table headers needing
+newlines → the scaffold is now python3 chr(10)-based (mangle-proof, verified
+locally end-to-end); (7) Tauri cargo build rustc panic → NON-BLOCKING
+(continue-on-error; the panic needs the CI log from the Actions page to fix —
+the user can copy it); checksums hardened per-file.
+FINAL: v0.3.0 pipeline GREEN — Bun executables + .env.example + docs +
+checksums on the draft release; Tauri follow-up pending the log.
