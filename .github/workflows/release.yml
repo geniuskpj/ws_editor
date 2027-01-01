@@ -152,7 +152,7 @@ jobs:
               '  "productName": "ws_editor",' \
               '  "version": "0.1.0",' \
               '  "identifier": "dev.wseditor.shell",' \
-              '  "build": {},' \
+              '  "build": { "frontendDist": "../dist/public" },' \
               '  "app": { "windows": [{ "title": "ws_editor", "width": 800, "height": 600 }], "security": { "csp": null } },' \
               '  "bundle": { "active": true, "icon": ["icons/icon.png", "icons/icon.ico"] }' \
               '}' > src-tauri/tauri.conf.json
