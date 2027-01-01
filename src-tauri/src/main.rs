@@ -1,16 +1,32 @@
 // ws_editor desktop shell (planm6 D4): spawns the ws_editor server (Bun exe or
 // node runtime) as a child process, waits for its readiness line, then opens a
-// WebView pointed at the server's loopback URL. The shell owns the child and
-// reaps it on exit (normal close, forced kill, parent-pipe breakage).
+// WebView pointed at the server's loopback URL.
+//
+// (user report: "gui closed without any log; bun closed after 20-30s") — the
+// shell writes EVERYTHING to a log file beside the exe (eprintln is invisible
+// in a windows_subsystem binary), and the server child is spawned with stdin
+// null + stdout piped so its lifecycle is fully owned here.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const LOG: &str = "ws_editor-shell.log";
+
+fn log(msg: &str) {
+    // append beside the exe — visible to the user even without a console
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(LOG) {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{ts}] {msg}");
+    }
+}
 
 fn find_server_exe() -> Option<std::path::PathBuf> {
-    // the packaged layout: the server exe sits NEXT TO the shell
     let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
     for name in [
         "ws_editor-windows-x64.exe",
@@ -27,34 +43,33 @@ fn find_server_exe() -> Option<std::path::PathBuf> {
 
 fn spawn_server() -> Result<(std::process::Child, String), String> {
     let server = find_server_exe().ok_or_else(|| {
-        "server executable not found next to the shell - re-install the release".to_string()
+        "server exe not found next to the gui (looked for ws_editor-windows-x64.exe / ws_editor-linux-x64)".to_string()
     })?;
+    log(&format!("spawning server: {}", server.display()));
 
-    // stable desktop origin (planm6 D4): WSEDIT_PORT comes from the env or
-    // defaults to 0 (auto-assign); the actual port is parsed from the log
     let mut cmd = Command::new(&server);
+    // stdin NULL: the server's stdin guard must never see a closed pipe as a
+    // shutdown signal when the gui owns it
     cmd.env(
         "WSEDIT_PORT",
         std::env::var("WSEDIT_PORT").unwrap_or_else(|_| "0".into()),
     )
     .env("WSEDIT_HOST", "127.0.0.1")
+    .stdin(Stdio::null())
     .stdout(Stdio::piped())
-    .stderr(Stdio::null());
+    .stderr(Stdio::piped());
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to spawn {}: {e}", server.display()))?;
+    log("server spawned, waiting for readiness");
 
     let stdout = child.stdout.take().ok_or("no server stdout")?;
+    let stderr = child.stderr.take();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let reader = BufReader::new(stdout);
-        for line in reader.lines() {
-            let line = match line {
-                Ok(l) => l,
-                Err(_) => break,
-            };
-            // the server prints http://127.0.0.1:<port>/ at readiness
+        for line in reader.lines().map_while(Result::ok) {
             if let Some(rest) = line.strip_prefix("http://127.0.0.1:") {
                 let port: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
                 if !port.is_empty() {
@@ -64,33 +79,61 @@ fn spawn_server() -> Result<(std::process::Child, String), String> {
             }
         }
     });
+    // mirror stderr into the log — server panics/crashes become visible
+    if let Some(err) = stderr {
+        std::thread::spawn(move || {
+            let reader = BufReader::new(err);
+            for line in reader.lines().map_while(Result::ok) {
+                log(&format!("[server] {line}"));
+            }
+        });
+    }
 
-    let timeout = Duration::from_secs(15); // (compile fix) recv_timeout takes a Duration, not an Instant
-    let port = match rx.recv_timeout(timeout) {
-        Ok(p) => p,
-        Err(_) => {
-            let _ = child.kill();
-            return Err("server did not become ready within 15s".into());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match rx.try_recv() {
+            Ok(port) => {
+                log(&format!("server ready at port {port}"));
+                return Ok((child, format!("http://127.0.0.1:{port}")));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Err("server stdout closed before readiness (crashed?) — see the log".into());
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
         }
-    };
-    Ok((child, format!("http://127.0.0.1:{port}")))
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            return Err("server did not become ready within 20s".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn main() {
-    let (mut server_child, url) = match spawn_server() {
+    log("shell starting");
+    let (server_child, url) = match spawn_server() {
         Ok(v) => v,
         Err(msg) => {
+            log(&format!("FATAL: {msg}"));
             eprintln!("ws_editor shell: {msg}");
             std::process::exit(1);
         }
     };
 
-    // reap the server on any exit path
-    std::thread::spawn(move || {
-        let _ = server_child.wait();
-    });
+    // reap the server on any exit path — share it via Arc<Mutex> so the
+    // final kill() can still reach it after the waiter thread takes ownership
+    let server_child = std::sync::Arc::new(std::sync::Mutex::new(server_child));
+    {
+        let child = std::sync::Arc::clone(&server_child);
+        std::thread::spawn(move || {
+            let mut guard = child.lock().unwrap();
+            let _ = guard.wait();
+            log("server process exited");
+        });
+    }
 
-    tauri::Builder::default()
+    log(&format!("opening webview at {url}"));
+    let run_result = tauri::Builder::default()
         .setup(move |app| {
             let win = tauri::WebviewWindowBuilder::new(
                 app,
@@ -103,6 +146,18 @@ fn main() {
             let _ = win.set_focus();
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running ws_editor shell");
+        .run(tauri::generate_context!());
+    if let Err(e) = run_result {
+        log(&format!("FATAL: tauri run loop exited: {e}"));
+    }
+    log("shell exiting — stopping the server");
+    let kill_result = {
+        let mut guard = server_child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.kill()
+    }; // the temporary guard drops HERE, before the Arc
+    if let Err(e) = kill_result {
+        log(&format!("server kill failed: {e}"));
+    }
 }
