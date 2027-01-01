@@ -154,7 +154,7 @@ jobs:
               '  "identifier": "dev.wseditor.shell",' \
               '  "build": { "frontendDist": "../dist/public" },' \
               '  "app": { "windows": [{ "title": "ws_editor", "width": 800, "height": 600 }], "security": { "csp": null } },' \
-              '  "bundle": { "active": true, "icon": ["icons/icon.png", "icons/icon.ico"] }' \
+              '  "bundle": { "active": true, "icon": ["icons/icon.png"] }' \
               '}' > src-tauri/tauri.conf.json
             printf '%s' 'fn main() { tauri_build::build() }' > src-tauri/build.rs
             printf '%s' \
@@ -164,9 +164,9 @@ jobs:
               '  tauri::Builder::default().run(tauri::generate_context!())' \
               '    .expect("tauri probe failed to run");' \
               '}' > src-tauri/src/main.rs
-            # a valid icon set (tauri-build asserts these exist)
+            # a valid PNG icon (a renamed-PNG .ico FAILS tauri-build's ico validation
+            # - PNG-only bundle icons are valid for the deb/nsis probes)
             printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > src-tauri/icons/icon.png
-            cp src-tauri/icons/icon.png src-tauri/icons/icon.ico
           fi
 
       - name: Install the Rust target + native/cross prerequisites (pi-web-ui pattern)
@@ -176,7 +176,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential curl wget file zip unzip libxdo-dev libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev lld llvm clang
           test -s src-tauri/icons/icon.png
-          test -s src-tauri/icons/icon.ico
 
       - name: Install cargo-xwin (Windows cross build)
         if: startsWith(github.ref, 'refs/tags/v')
