@@ -171,7 +171,7 @@ jobs:
             '    .expect("tauri probe failed to run");' \
             '}' > src-tauri/src/main.rs
           # a valid 1x1 PNG icon (tauri requires icon.png for the bundle config)
-          printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > src-tauri/icon.png
+          printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > src-tauri/icons/icon.png 2>/dev/null || (mkdir -p src-tauri/icons && printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > src-tauri/icons/icon.png)
           echo "minimal scaffold generated (toolchain probe)"
 
       - name: Tauri build — Linux (native) + Windows (cargo-xwin)
