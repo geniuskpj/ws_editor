@@ -208,12 +208,6 @@ jobs:
           done
           cat SHA256SUMS.txt
 
-      - name: Generate SHA-256 checksums
-        if: startsWith(github.ref, 'refs/tags/v')
-        working-directory: release
-        run: |
-          sha256sum ws_editor-windows-x64.exe ws_editor-linux-x64 .env.example docs/*.md > SHA256SUMS.txt
-          cat SHA256SUMS.txt
 
       - name: Upload tag build artifacts
         if: startsWith(github.ref, 'refs/tags/v')
