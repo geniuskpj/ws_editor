@@ -16,3 +16,22 @@ const child = spawn(process.execPath, ["--import", "tsx", "src/index.ts"], {
   env: { ...process.env, WSEDIT_DEV: "1" },
 });
 child.on("exit", (code) => process.exit(code ?? 0));
+
+// (user bug: node lingers in ps after Ctrl+C) forward signals to the child and
+// never outlive it. On msys/git-bash a console Ctrl+C or a killed wrapper used
+// to orphan the server child (no signal delivery on Windows console chains).
+let forwarded = false;
+const forward = (sig) => {
+  if (forwarded) return;
+  forwarded = true;
+  try { child.kill(sig); } catch { /* child already gone */ }
+  // do not exit immediately: give the child a moment, then hard-exit so the
+  // wrapper can never linger even if the child ignores everything
+  setTimeout(() => process.exit(0), 3000).unref();
+};
+process.on("SIGINT", () => forward("SIGINT"));
+process.on("SIGTERM", () => forward("SIGTERM"));
+if (process.stdin && process.stdin.isTTY) { // TTY-only: background EOF must not kill the child
+  process.stdin.once("close", () => forward("SIGINT"));
+  process.stdin.once("end", () => forward("SIGINT"));
+}

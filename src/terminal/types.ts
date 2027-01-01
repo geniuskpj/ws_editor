@@ -17,6 +17,8 @@ export interface TerminalCapabilities {
 export interface TerminalSessionOptions {
   cols: number;
   rows: number;
+  /** M5 note (D8): ssh/agent backends extend this with cwd/env/auth — the
+   *  local hub ignores anything beyond cols/rows today. */
 }
 
 export interface TerminalSession {
@@ -27,8 +29,15 @@ export interface TerminalSession {
   /** Subscribe to output; returns unsubscribe. */
   onData(cb: (chunk: string) => void): () => void;
   onState(cb: (s: TerminalState, note?: string) => void): () => void;
-  /** Ring-buffer replay for (re)attach. */
+  /** Convenience: full retained ring as one string (tests, logs). */
   replay(): string;
+  /** (contract fix: review pass caught drift) Byte-accurate replay for
+   *  (re)attach — bytes strictly AFTER the exclusive cursor `after` (null =
+   *  all retained). Returns the replay payload, the cursor it starts at
+   *  (`from`), the new live-subscribe cursor (`next`), and whether older
+   *  bytes were evicted (client shows a gap marker). Cursor semantics per
+   *  planm2 wire spec; routes.ts depends on this — NOT on replay(). */
+  replayFrom(after: number | null): { data: string; from: number; next: number; truncated: boolean };
   close(): Promise<void>;
 }
 

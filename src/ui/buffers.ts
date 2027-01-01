@@ -45,6 +45,9 @@ export interface BufferRecord {
   scroll: number;
   dirty: boolean;
   journaled: boolean;
+  /** (user review B7) the text as last SAVED to disk — edits returning to it
+   *  clear the dirty flag (undo-to-saved shows as clean) */
+  savedText?: string;
 }
 
 export interface BufferManagerOpts {
@@ -173,6 +176,7 @@ export class BufferManager {
       scroll: 0,
       dirty: false,
       journaled: false,
+      savedText: loaded.text, // (user review B7) disk text is the save baseline
     };
     this.#hot.set(key, rec);
     this.#opts.onTabChange?.(tabInfoOf(rec));
@@ -213,6 +217,20 @@ export class BufferManager {
     }
     rec.text = text;
     rec.rawBytes = utf8Encoder.encode(text).length;
+    // (user review B7) undo/rollback back to the SAVED text clears the dirty
+    // flag — the buffer matches disk again, so no journal write is needed
+    if (rec.savedText !== undefined && text === rec.savedText) {
+      rec.dirty = false;
+      rec.journaled = false;
+      const timer = this.#timers.get(key);
+      if (timer !== undefined) {
+        clearTimeout(timer.timer);
+        this.#timers.delete(key);
+      }
+      rec.lastUseMs = Date.now();
+      this.#opts.onTabChange?.(tabInfoOf(rec));
+      return;
+    }
     rec.dirty = true;
     rec.journaled = false;
     rec.dirtyGen += 1;
@@ -279,6 +297,7 @@ export class BufferManager {
       if (rec !== undefined) {
         rec.mtimeBase = mtimeMs;
         rec.sizeBase = size;
+        rec.savedText = rec.text; // (user review B7) baseline for undo-to-saved
         // edits during the save round-trip stay dirty (reviewer-2 #3)
         if (rec.dirtyGen === snapGen) {
           rec.dirty = false;

@@ -10,7 +10,8 @@ import type { JournalEntry, JournalStore } from "./journal";
 
 /** wid/windowId feed only the key hash (no fs path use), but keep them tight
  *  anyway (neon R1-5). */
-const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+// (M4(8)) colons allowed — ssh wids carry the connection namespace ("ssh:...")
+const ID_RE = /^[A-Za-z0-9_:-]{1,128}$/;
 
 interface JournalMeta {
   path: string;

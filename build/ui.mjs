@@ -2,6 +2,11 @@
 // chunks/ and are excluded from the initial-load budget by measure.ts.
 import { build } from "esbuild";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { rmSync } from "node:fs";
+
+// (M3 wiring fix) stale chunks accumulated across builds (two xterm variants
+// found in dist — assets.mjs then embedded ALL of them). Clean chunk dir first.
+rmSync("dist/public/chunks", { recursive: true, force: true });
 
 const result = await build({
   entryPoints: { app: "src/ui/index.tsx" },
@@ -26,6 +31,7 @@ await mkdir("dist/public", { recursive: true });
 // copied: dist/public/styles.css held an M0-era `body{}` placeholder, so the
 // whole app rendered unstyled (white/black, vertically stacked)
 await copyFile("src/ui/styles.css", "dist/public/styles.css");
+await copyFile("node_modules/@xterm/xterm/css/xterm.css", "dist/public/xterm.css");
 // (smoke feedback) build stamp so the RUNNING UI is identifiable on sight —
 // the session dialog shows it; a stale server/browser is instantly visible
 const buildStamp = new Date().toISOString().replace("T", " ").slice(0, 19);

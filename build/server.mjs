@@ -13,7 +13,11 @@ const result = await build({
   format: "esm",
   target: "node22",
   packages: "bundle",
-  external: ["node:*", "bufferutil", "utf-8-validate"],
+  // (M4(1)) ssh2 optional native deps — cpu-features is try/caught at runtime
+  // (constants.js) and the sshcrypto.node binding is try/caught (crypto.js);
+  // marking them external keeps bundling deterministic while the pure-JS
+  // fallbacks serve. plan.md D2: "esbuild plugin stubs optional native deps".
+  external: ["node:*", "bufferutil", "utf-8-validate", "cpu-features", "./crypto/build/Release/sshcrypto.node"],
   minify: true,
   sourcemap: false,
   metafile: true,

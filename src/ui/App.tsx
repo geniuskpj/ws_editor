@@ -13,6 +13,10 @@ import {
 } from "./journalClient";
 import { extLanguage, loadLanguage } from "./languages";
 import { RecoveryPanel } from "./recovery";
+import { TerminalDock } from "./terminal/dock";
+// (M3 D3-D5) preview pane — lazy-imports the marked/dompurify/hljs pipeline
+import { PreviewPane } from "./preview/pane";
+import { LARGE_FILE_BYTES } from "./languages";
 import type { RecoveryEntry } from "./recovery";
 import { loadState, saveState } from "./storage";
 import {
@@ -229,12 +233,73 @@ export function App() {
   const [bootNonce, setBootNonce] = useState(0); // re-run boot after a token change
   const [status, setStatus] = useState("ready");
   const [conflict, setConflict] = useState<ConflictState | null>(null);
+  // (M3 D5) preview pane: session-persisted once toggled ON; dragging bridges
+  // the tree/dock resize drags so the iframe never captures the pointer
+  // (user enhancement) horizontal split: the right pane is none | editor | preview
+  type SplitRight = "none" | "editor" | "preview";
+  const [splitRight, setSplitRight] = useState<SplitRight>(
+    () => ((localStorage.getItem('wsed.split.v1') as SplitRight) || "none"),
+  );
+  const [splitRatio, setSplitRatio] = useState(
+    () => Number(localStorage.getItem('wsed.split.ratio')) || 0.5,
+  );
+  const splitDrag = useRef<{ startX: number; startRatio: number } | null>(null);
+  const setSplit = (v: SplitRight): void => {
+    setSplitRight(v);
+    localStorage.setItem('wsed.split.v1', v);
+  };
+  const [paneDragging, setPaneDragging] = useState(false);
+
   const [pendingClosePath, setPendingClosePath] = useState<string | null>(null);
   const [recoveryEntries, setRecoveryEntries] = useState<RecoveryEntry[]>([]);
   const [recoveryBusy, setRecoveryBusy] = useState<string | null>(null); // neon t2-1
   const [recoveryCollapsed, setRecoveryCollapsed] = useState(false); // (astra ux P1)
   const [stopArmed, setStopArmed] = useState(false); // (user request) two-step server stop
   const [treeRefresh, setTreeRefresh] = useState(0);  const [showHidden, setShowHidden] = useState(false);
+  // (user review E4/E6) collapsible tree pane + settings dialog
+  const [treeOpen, setTreeOpen] = useState(true);
+  const [treeWidth, setTreeWidth] = useState(() => Number(localStorage.getItem('wsed.tree.w')) || 220); // (user: drag-resizable tree)
+  const treeDrag = useRef<{ active: boolean; startX: number; startW: number } | null>(null);
+  // (user fix: tree scroll jumps on resize) the aside's scroll position is
+  // captured at drag start and re-asserted after each width change — the
+  // browser can reset scroll when a flex container's width animates
+  const treeElRef = useRef<HTMLElement | null>(null);
+  const treeScrollSave = useRef(0);
+  // (M3 D5 → user enhancement) Mod+Shift+V toggles the PREVIEW as the right pane
+  const togglePreview = useCallback((): void => {
+    setSplit(splitRight === "preview" ? "none" : "preview");
+  }, []);
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent): void => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.key === 'v' || ev.key === 'V')) {
+        ev.preventDefault();
+        togglePreview();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [togglePreview]);
+  // (M3 D8) m3:cold-load — module eval -> first rAF after the editor mounts
+  useEffect(() => {
+    let done = false;
+    const measure = (): void => {
+      if (done) return;
+      done = true;
+      try {
+        performance.mark('m3:boot-interactive');
+        performance.measure('m3:cold-load', 'm3:boot-start', 'm3:boot-interactive');
+      } catch { /* marks absent on double-mount */ }
+    };
+    // (wiring fix) rAF starves in background tabs — 400ms fallback guarantees
+    // the cold-load measure lands even when the window is not visibly painting
+    const raf = requestAnimationFrame(() => requestAnimationFrame(measure));
+    const fallback = setTimeout(measure, 400);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(fallback);
+    };
+  }, []);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -293,7 +358,18 @@ export function App() {
 
       const rawBytes = byteLength(text);
       buffers.markDirty(wid, activePath, text);
-      store.update((s: StoreState) => markDirty(s, wid, activePath, rawBytes));
+      // (user review B7) undo/rollback back to the SAVED text is CLEAN — the
+      // store tab flag follows the buffer's dirty state instead of always
+      // marking dirty
+      const rec = buffers.record(wid, activePath);
+      if (rec !== undefined && !rec.dirty) {
+        const meta = fileMetaCache.get(tabKey(wid, activePath));
+        store.update((s: StoreState) =>
+          markSaved(s, wid, activePath, meta?.mtimeMs ?? rec.mtimeBase, meta?.size ?? rec.sizeBase),
+        );
+      } else {
+        store.update((s: StoreState) => markDirty(s, wid, activePath, rawBytes));
+      }
 
       scheduleEviction();
     },
@@ -443,6 +519,7 @@ export function App() {
     }
     setSessionOpen(false);
     setBootNonce((n) => n + 1); // re-fetch the recovery list with the new token
+    setTreeRefresh((n) => n + 1); // (user review B1) reload the file tree too — no manual refresh
     setStatus("connecting…");
   }, [tokenDraft]);
 
@@ -455,6 +532,7 @@ export function App() {
       const wid = latestStoreState.activeWid;
       const seq = ++navSeqRef.current; // (helium P2-3) navigation ordering token
       debugMark("open:start");
+      try { performance.mark("m3:warm-open-start"); } catch { /* old engines */ }
       setStatus(forceReload ? `reloading ${trimmed}…` : `opening ${trimmed}…`);
 
       try {
@@ -504,6 +582,15 @@ export function App() {
         setPendingClosePath(null);
         saveState({ lastPath: trimmed });
         setStatus(forceReload ? `reloaded ${trimmed}` : `opened ${trimmed}`);
+        // (M3 D8) warm-open = open dispatch -> first painted frame after the view update
+        const warmMeasure = (): void => {
+          try {
+            performance.mark('m3:warm-open-end');
+            performance.measure('m3:warm-open', 'm3:warm-open-start', 'm3:warm-open-end');
+          } catch { /* start mark absent */ }
+        };
+        const raf2 = requestAnimationFrame(() => requestAnimationFrame(warmMeasure));
+        setTimeout(warmMeasure, 400); // (wiring fix) rAF starves in background tabs
         void buffers.evictIfOverBudget();
         debugMeasure("open", "open:start", "open:end");
         return { text, mtimeMs: meta.mtimeMs, size: meta.size };
@@ -864,13 +951,14 @@ return (
     <header>
       {/* (astra ux P0) three zones: session | document | status */}
       <div class="session-zone">
+        <button type='button' class='session-btn' title='settings' onClick={() => setSettingsOpen(true)}>⚙</button>
         <button
-          type="button"
-          class={status.includes("401") || status.includes("unauthorized") ? "session-btn warn" : "session-btn"}
-          title="replace the bearer token for this origin"
+          type='button'
+          class={status.includes('401') || status.includes('unauthorized') ? 'session-btn warn' : 'session-btn'}
+          title='replace the bearer token for this origin'
           onClick={() => setSessionOpen(true)}
         >
-          {status.includes("401") || status.includes("unauthorized") ? "⚠ session" : "session"}
+          {status.includes('401') || status.includes('unauthorized') ? '⚠ session' : 'session'}
         </button>
         {/* (user request) remote stop — two-step inline confirm, then POST the
             gated /api/server/shutdown; the dev runner exits with the server */}
@@ -942,38 +1030,60 @@ return (
         </div>
       </div>
     )}
-    {conflict !== null && (
-      <div
-        class="conflict-bar"
-        role="alertdialog"
-        aria-label={`save conflict: ${conflict.path}`}
+{/* Settings dialog (E6) */}
+{settingsOpen && (  <div
+    class="session-overlay"
+    onClick={(e) => {
+      if (e.target === e.currentTarget) setSettingsOpen(false);
+    }}
+  >
+    <div class="session-dialog" role="dialog" aria-modal="true" aria-label="Settings">
+      <h2>Settings</h2>
+      <label class="settings-row">
+        <input
+          type="checkbox"
+          checked={showHidden}
+          onChange={(e) => setShowHidden(e.currentTarget.checked)}
+        />
+        <span>Show hidden files in tree</span>
+      </label>
+      <label class="settings-row">
+        <span>Token</span>
+        <input
+          type="password"
+          value={tokenDraft}
+          placeholder="bearer token (this origin)"
+          onInput={(e) => setTokenDraft(e.currentTarget.value)}
+          onBlur={() => {
+            saveState({ token: tokenDraft.trim() });
+            setBootNonce((n) => n + 1);
+            setTreeRefresh((n) => n + 1);
+            setStatus("token saved");
+          }}
+        />
+      </label>
+      <p class="session-hint">
+        build{" "}
+        {document.querySelector('meta[name="app-build"]')?.getAttribute("content") ??
+          "unknown"}{" "}
+        · origin: {location.host}
+      </p>
+      <button
+        type="button"
+        class="session-connect"
+        onClick={() => setSettingsOpen(false)}
       >
-        {/* (neon-std3 #2) the two banners can stack — label them for AT users */}
-        <span>{conflict.message}</span>
-        <button type="button" onClick={() => void openFileAtPath(conflict.path, true)}>
-          Reload
-        </button>
-        <button type="button" onClick={() => void save(true, conflict.path)}>
-          Overwrite
-        </button>
-        <button type="button" onClick={() => setConflict(null)}>
-          Cancel
-        </button>
-      </div>
-    )}
-    {pendingClosePath !== null && (
-      <div class="conflict-bar" role="alertdialog" aria-label={`confirm close: ${pendingClosePath}`}>
-        <span>unsaved changes in {pendingClosePath}</span>
-        <button type="button" onClick={() => closeTabByPath(pendingClosePath)}>
-          Confirm close
-        </button>
-        <button type="button" onClick={() => setPendingClosePath(null)}>
-          Cancel
-        </button>
-      </div>
-    )}
+        Close      </button>
+    </div>
+  </div>
+)}
     <div class="main-split">
-      <aside class="filetree">
+      <div class="tree-wrap" style={{ width: treeOpen ? treeWidth + 'px' : '30px' }}>
+        <div class="tree-toolbar">
+          <button type='button' class='tree-toggle' title='toggle file tree' onClick={() => setTreeOpen((v) => !v)}>{treeOpen ? '◧' : '☰'}</button>
+          {treeOpen && <span class='tree-toolbar-label'>FILES</span>}
+        </div>
+        <aside class='filetree' ref={(el) => { treeElRef.current = el; }}>
         <FileTree
           onOpenFile={(p) => void openFileAtPath(p)}
           refreshSignal={treeRefresh}
@@ -990,7 +1100,43 @@ return (
           }}
         />
       </aside>
+      </div>
+      <div
+        class='tree-resize'
+        title='drag to resize the file tree'
+        onPointerDown={(ev) => {
+          if (ev.button !== 0 || !treeOpen) return;
+          ev.preventDefault();
+          treeDrag.current = { active: true, startX: ev.clientX, startW: treeWidth };
+          treeScrollSave.current = treeElRef.current?.scrollTop ?? 0;
+          setPaneDragging(true); // (M3 D5) iframe pointer-events off during drags
+          (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
+        }}
+        onPointerMove={(ev) => {
+          const drag = treeDrag.current;
+          if (!drag || !drag.active) return;
+          const next = Math.max(140, Math.min(420, drag.startW + (ev.clientX - drag.startX)));
+          setTreeWidth(next);
+        }}
+        onPointerUp={(ev) => {
+          if (treeDrag.current && treeDrag.current.active) {
+            treeDrag.current = null;
+            setPaneDragging(false);
+            localStorage.setItem('wsed.tree.w', String(treeWidth));
+          }
+        }}
+      />
       <div class="main-col">
+        <select
+          class="split-select"
+          aria-label="right pane"
+          value={splitRight}
+          onChange={(e) => setSplit((e.currentTarget as HTMLSelectElement).value as SplitRight)}
+        >
+          <option value="none">no split</option>
+          <option value="preview">preview</option>
+          <option value="editor">second pane</option>
+        </select>
         <Tabs
           tabs={storeState.tabs}
           activePath={storeState.activePath}
@@ -999,7 +1145,90 @@ return (
           onRefresh={() => handleRefresh()}
           onDirtyCloseAttempt={(p) => handleDirtyCloseAttempt(p)}
         />
-        <div class="editor-host" ref={hostRef} />
+        <div class="editor-row">
+          <div
+            class="editor-host"
+            ref={hostRef}
+            style={splitRight !== "none" ? { width: (splitRatio * 100) + "%", flex: "none" } : undefined}
+          />
+          {splitRight !== "none" && (
+            <>
+              <div
+                class="split-divider"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="resize the split (arrow keys)"
+                tabIndex={0}
+                title="drag to resize the split"
+                onPointerDown={(ev) => {
+                  if (ev.button !== 0) return;
+                  ev.preventDefault();
+                  splitDrag.current = { startX: ev.clientX, startRatio: splitRatio };
+                  setPaneDragging(true);
+                  (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
+                }}
+                onPointerMove={(ev) => {
+                  const drag = splitDrag.current;
+                  if (!drag) return;
+                  const row = (ev.currentTarget as HTMLElement).parentElement;
+                  if (!row) return;
+                  const w = row.getBoundingClientRect().width;
+                  const ratio = Math.max(0.25, Math.min(0.75, drag.startRatio + ((ev.clientX - drag.startX) / w)));
+                  setSplitRatio(ratio);
+                  localStorage.setItem('wsed.split.ratio', String(ratio));
+                }}
+                onPointerUp={(ev) => {
+                  splitDrag.current = null;
+                  setPaneDragging(false);
+                  (ev.currentTarget as HTMLElement).releasePointerCapture(ev.pointerId);
+                }}
+                onKeyDown={(ev) => {
+                  // (astra UI#4) keyboard resizing: ArrowLeft/Right ±2%
+                  const step = ev.key === "ArrowLeft" ? -0.02 : ev.key === "ArrowRight" ? 0.02 : 0;
+                  if (step === 0) return;
+                  ev.preventDefault();
+                  const ratio = Math.max(0.25, Math.min(0.75, splitRatio + step));
+                  setSplitRatio(ratio);
+                  localStorage.setItem('wsed.split.ratio', String(ratio));
+                }}
+              />
+              {splitRight === "preview" && (() => {
+                const active = storeState.activePath;
+                const activeWid = storeState.activeWid;
+                const ext = active ? (active.split('.').pop() ?? '').toLowerCase() : '';
+                const kind = ext === 'md' || ext === 'markdown' ? 'markdown' : ext === 'html' || ext === 'htm' ? 'html' : null;
+                // (astra UI#3) no target → an explanatory panel, never a bare divider
+                if (!active || !kind) {
+                  return (
+                    <div class="editor-host-second preview-empty">
+                      <div>Open a Markdown or HTML file to preview it here.</div>
+                      <button type="button" class="preview-btn" onClick={() => setSplit("none")}>close split</button>
+                    </div>
+                  );
+                }
+                const rec = buffers.record(activeWid, active);
+                return (
+                  <PreviewPane
+                    open
+                    kind={kind}
+                    text={buffers.text(activeWid, active) ?? ''}
+                    largeFile={rec !== undefined && rec.rawBytes > 512 * 1024}
+                    dragging={paneDragging}
+                    conflict={conflict !== null && conflict.path === active}
+                    onClose={() => setSplit("none")}
+                  />
+                );
+              })()}
+              {splitRight === "editor" && (
+                <div class="editor-host editor-host-second" style={{ width: ((1 - splitRatio) * 100) + "%", flex: "none" }}>
+                  <div class="second-pane-note">The second editor pane is not available yet — open files in the left editor.</div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+        {/* (planm2 D4) M2 terminal dock */}
+        <TerminalDock />
         {recoveryEntries.length > 0 && !recoveryCollapsed && (
           <RecoveryPanel
             entries={recoveryEntries}
