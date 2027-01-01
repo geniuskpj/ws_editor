@@ -16,7 +16,7 @@
     "bun": "npm run build && node build/compile.mjs",
     "measure": "node --import tsx scripts/measure.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test \"test/*.test.ts\"",
+    "test": "node --import tsx --test --test-timeout=30000 \"test/*.test.ts\"",
     "spike": "node --import tsx spike/ssh2-compat.ts"
   },
   "dependencies": {
