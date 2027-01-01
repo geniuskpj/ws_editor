@@ -125,90 +125,109 @@ jobs:
       # Rust + cargo-xwin + NSIS + WebKitGTK dev packages install on ubuntu; a
       # MINIMAL src-tauri app is scaffolded ONLY when the repo has none yet
       # (toolchain + bundler verification, not desktop integration)
-      - name: Install Rust + Tauri system prerequisites
+      - name: Install Rust stable (dtolnay, pi-web-ui pattern)
         if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev nsis llvm clang
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Scaffold minimal Tauri app (only if the repo has none)
+      - name: Scaffold minimal src-tauri (only if the repo has none)
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           if [ -d src-tauri ]; then
             echo "src-tauri exists — building the real app (later milestones)"
-            exit 0
+          else
+            mkdir -p src-tauri/src src-tauri/icons
+            printf '%s' \
+              '[package]' \
+              'name = "ws-editor-shell"' \
+              'version = "0.1.0"' \
+              'edition = "2021"' \
+              '' \
+              '[build-dependencies]' \
+              'tauri-build = { version = "2", features = [] }' \
+              '' \
+              '[dependencies]' \
+              'tauri = { version = "2", features = [] }' > src-tauri/Cargo.toml
+            printf '%s' \
+              '{' \
+              '  "productName": "ws_editor",' \
+              '  "version": "0.1.0",' \
+              '  "identifier": "dev.wseditor.shell",' \
+              '  "build": {},' \
+              '  "app": { "windows": [{ "title": "ws_editor", "width": 800, "height": 600 }], "security": { "csp": null } },' \
+              '  "bundle": { "active": true, "icon": ["icons/icon.png", "icons/icon.ico"] }' \
+              '}' > src-tauri/tauri.conf.json
+            printf '%s' 'fn main() { tauri_build::build() }' > src-tauri/build.rs
+            printf '%s' \
+              '// toolchain probe: initializes Tauri, spawns NOTHING' \
+              '#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]' \
+              'fn main() {' \
+              '  tauri::Builder::default().run(tauri::generate_context!())' \
+              '    .expect("tauri probe failed to run");' \
+              '}' > src-tauri/src/main.rs
+            # a valid icon set (tauri-build asserts these exist)
+            printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > src-tauri/icons/icon.png
+            cp src-tauri/icons/icon.png src-tauri/icons/icon.ico
           fi
-          mkdir -p src-tauri/src
-          printf '%s\n' \
-            '[package]' \
-            'name = "ws-editor-shell"' \
-            'version = "0.1.0"' \
-            'edition = "2021"' \
-            '' \
-            '[build-dependencies]' \
-            'tauri-build = { version = "2", features = [] }' \
-            '' \
-            '[dependencies]' \
-            'tauri = { version = "2", features = [] }' > src-tauri/Cargo.toml
-          printf '%s\n' \
-            '{' \
-            '  "productName": "ws_editor",' \
-            '  "version": "0.1.0",' \
-            '  "identifier": "dev.wseditor.shell",' \
-            '  "build": {},' \
-            '  "app": { "windows": [{ "title": "ws_editor", "width": 800, "height": 600 }], "security": { "csp": null } },' \
-            '  "bundle": { "active": true, "targets": ["deb", "nsis"] }' \
-            '}' > src-tauri/tauri.conf.json
-          printf '%s\n' 'fn main() { tauri_build::build() }' > src-tauri/build.rs
-          printf '%s\n' \
-            '// toolchain probe: initializes Tauri, spawns NOTHING (server/sidecar' \
-            '// integration lands in later milestones)' \
-            '#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]' \
-            'fn main() {' \
-            '  tauri::Builder::default().run(tauri::generate_context!())' \
-            '    .expect("tauri probe failed to run");' \
-            '}' > src-tauri/src/main.rs
-          # a valid 1x1 PNG icon (tauri requires icon.png for the bundle config)
-          printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > src-tauri/icons/icon.png 2>/dev/null || (mkdir -p src-tauri/icons && printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > src-tauri/icons/icon.png)
-          echo "minimal scaffold generated (toolchain probe)"
 
-      - name: Tauri build — Linux (native) + Windows (cargo-xwin)
+      - name: Install the Rust target + native/cross prerequisites (pi-web-ui pattern)
         if: startsWith(github.ref, 'refs/tags/v')
-        continue-on-error: true # (M6 follow-up) the cross-build needs a real log pass; the release ships the 2 Bun executables meanwhile
         run: |
-          # linux: native build, deb bundle
-          npx --yes ${{ env.TAURI_CLI }} build --bundles deb
-          # windows cross-build: NSIS installer via cargo-xwin
-          npx --yes ${{ env.TAURI_CLI }} build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis
+          rustup target add x86_64-unknown-linux-gnu x86_64-pc-windows-msvc
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl wget file zip unzip libxdo-dev libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev lld llvm clang
+          test -s src-tauri/icons/icon.png
+          test -s src-tauri/icons/icon.ico
 
-      - name: Verify Tauri artifacts
+      - name: Install cargo-xwin (Windows cross build)
         if: startsWith(github.ref, 'refs/tags/v')
-        continue-on-error: true
-        run: |
-          # (fix) the tauri CLI emits under src-tauri/target/release/bundle/ when
-          # run from the repo root (cargo's target dir follows the manifest)
-          find src-tauri/target/release/bundle target/release/bundle -type f 2>/dev/null | head -20 || true
-          deb=$(find src-tauri/target/release/bundle target/release/bundle -name '*.deb' -size +1M 2>/dev/null | head -1)
-          nsis=$(find src-tauri/target/release/bundle target/release/bundle -name '*.exe' -path '*nsis*' -size +1M 2>/dev/null | head -1)
-          [[ -n "$deb" ]] || { echo "::error::No Linux .deb bundle produced"; exit 1; }
-          [[ -n "$nsis" ]] || { echo "::error::No Windows NSIS installer produced"; exit 1; }
-          # NSIS installers are their own PE (often PE32, not PE32+ — do not
-          # apply the app-exe check to the installer)
-          mkdir -p release/tauri
-          cp "$deb" release/tauri/
-          cp "$nsis" release/tauri/
-          ls -la release/tauri/
+        run: cargo install --locked cargo-xwin
 
-      - name: Stage .env.example + minimal docs
+      - name: Build the Linux desktop WebView binary (native)
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: src-tauri
+        run: cargo build --release --target x86_64-unknown-linux-gnu
+
+      - name: Cross-build the Windows desktop binary on Ubuntu (cargo-xwin)
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: src-tauri
+        run: cargo xwin build --release --target x86_64-pc-windows-msvc
+
+      - name: Verify the Windows binary is a PE64 GUI executable (pi-web-ui script)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          python3 - <<'PY'
+          import struct
+          p = 'src-tauri/target/x86_64-pc-windows-msvc/release/ws-editor-shell.exe'
+          data = open(p, 'rb').read()
+          assert data[:2] == b'MZ', 'missing DOS MZ signature'
+          pe = struct.unpack_from('<I', data, 0x3c)[0]
+          assert data[pe:pe+4] == b'PE', 'missing PE signature'
+          machine = struct.unpack_from('<H', data, pe + 4)[0]
+          optional = struct.unpack_from('<H', data, pe + 24)[0]
+          subsystem = struct.unpack_from('<H', data, pe + 24 + 68)[0]
+          assert machine == 0x8664, f'not x86-64: {machine:#x}'
+          assert optional == 0x20b, f'not PE32+: {optional:#x}'
+          assert subsystem == 2, f'not a Windows GUI executable: {subsystem}'
+          print(f'validated {p}: PE32+ x86-64, Windows GUI subsystem')
+          PY
+
+      - name: Stage the desktop binaries + .env.example + docs
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          mkdir -p release/tauri release/docs
+          cp src-tauri/target/x86_64-unknown-linux-gnu/release/ws-editor-shell release/tauri/ws_editor-gui-linux-x64
+          cp src-tauri/target/x86_64-pc-windows-msvc/release/ws-editor-shell.exe release/tauri/ws_editor-gui-windows-x64.exe
+          cp .env.example release/
+          cp docs/remote.md docs/terminal.md docs/README-release.md release/docs/
+          ls -la release/tauri release/docs
+
+      - name: Generate SHA-256 checksums
         if: startsWith(github.ref, 'refs/tags/v')
         working-directory: release
         run: |
-          mkdir -p docs
-          cp ../.env.example .
-          cp ../docs/remote.md ../docs/terminal.md ../docs/README-release.md docs/
-          ls -la . docs/
+          sha256sum ws_editor-windows-x64.exe ws_editor-linux-x64 tauri/* .env.example docs/*.md > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Generate SHA-256 checksums
         if: startsWith(github.ref, 'refs/tags/v')
         working-directory: release
