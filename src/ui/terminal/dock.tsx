@@ -160,20 +160,11 @@ export function TerminalDock({ onCloseSession }: DockProps) {
 
     void (async () => {
       try {
-        let list = await fetchSessions();
-        let nextActiveId: string | null = list[0]?.id ?? null;
-
-        if (list.length === 0) {
-          const opened = await openSession();
-          list = opened.list;
-          nextActiveId =
-            opened.createdId ?? list[list.length - 1]?.id ?? list[0]?.id ?? null;
-        }
-
+        const list = await fetchSessions();
         if (cancelled) return;
         setUnavailable(null);
         setSessions(list);
-        setActiveId(nextActiveId);
+        setActiveId(list[0]?.id ?? null);
       } catch (err) {
         if (cancelled) return;
         const detail = err instanceof Error ? err.message : "unavailable";

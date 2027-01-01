@@ -605,3 +605,12 @@ button:hover { border-color: var(--accent); }
 .preview-frame-wrap { flex: 1; min-height: 0; display: flex; }
 .preview-details { max-height: 90px; overflow: auto; font-size: 11px; color: #8b93a1; padding: 4px 10px; border-top: 1px solid var(--border); }
 @media (max-width: 768px) { .preview-pane { display: none; } }
+
+/* (user enhancement) horizontal split: movable divider between panes */
+.split-divider { width: 5px; cursor: col-resize; background: var(--border); flex-shrink: 0; }
+.split-divider:hover, .split-divider:active { background: var(--accent); }
+.editor-host-second { border-left: 1px solid var(--border); background: #14161a; display: flex; align-items: center; justify-content: center; }
+.second-pane-note { color: #8b93a1; font-size: 12px; padding: 12px; text-align: center; }
+
+/* (user enhancement) split-mode selector in the tab strip */
+.split-select { background: #171b21; color: #c7cdd8; border: 1px solid var(--border); font-size: 11px; padding: 2px 4px; margin-right: 4px; }

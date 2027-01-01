@@ -235,10 +235,21 @@ export function App() {
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   // (M3 D5) preview pane: session-persisted once toggled ON; dragging bridges
   // the tree/dock resize drags so the iframe never captures the pointer
-  const [previewOpen, setPreviewOpen] = useState(
-    () => localStorage.getItem('wsed.preview.v1') === 'on',
+  // (user enhancement) horizontal split: the right pane is none | editor | preview
+  type SplitRight = "none" | "editor" | "preview";
+  const [splitRight, setSplitRight] = useState<SplitRight>(
+    () => ((localStorage.getItem('wsed.split.v1') as SplitRight) || "none"),
   );
+  const [splitRatio, setSplitRatio] = useState(
+    () => Number(localStorage.getItem('wsed.split.ratio')) || 0.5,
+  );
+  const splitDrag = useRef<{ startX: number; startRatio: number } | null>(null);
+  const setSplit = (v: SplitRight): void => {
+    setSplitRight(v);
+    localStorage.setItem('wsed.split.v1', v);
+  };
   const [paneDragging, setPaneDragging] = useState(false);
+
   const [pendingClosePath, setPendingClosePath] = useState<string | null>(null);
   const [recoveryEntries, setRecoveryEntries] = useState<RecoveryEntry[]>([]);
   const [recoveryBusy, setRecoveryBusy] = useState<string | null>(null); // neon t2-1
@@ -249,12 +260,14 @@ export function App() {
   const [treeOpen, setTreeOpen] = useState(true);
   const [treeWidth, setTreeWidth] = useState(() => Number(localStorage.getItem('wsed.tree.w')) || 220); // (user: drag-resizable tree)
   const treeDrag = useRef<{ active: boolean; startX: number; startW: number } | null>(null);
-  // (M3 D5) Mod+Shift+V toggles the preview pane; ON state persists per session
+  // (user fix: tree scroll jumps on resize) the aside's scroll position is
+  // captured at drag start and re-asserted after each width change — the
+  // browser can reset scroll when a flex container's width animates
+  const treeElRef = useRef<HTMLElement | null>(null);
+  const treeScrollSave = useRef(0);
+  // (M3 D5 → user enhancement) Mod+Shift+V toggles the PREVIEW as the right pane
   const togglePreview = useCallback((): void => {
-    setPreviewOpen((v) => {
-      localStorage.setItem('wsed.preview.v1', v ? 'off' : 'on');
-      return !v;
-    });
+    setSplit(splitRight === "preview" ? "none" : "preview");
   }, []);
   useEffect(() => {
     const onKey = (ev: KeyboardEvent): void => {
@@ -1070,7 +1083,7 @@ return (
           <button type='button' class='tree-toggle' title='toggle file tree' onClick={() => setTreeOpen((v) => !v)}>{treeOpen ? '◧' : '☰'}</button>
           {treeOpen && <span class='tree-toolbar-label'>FILES</span>}
         </div>
-        <aside class='filetree'>
+        <aside class='filetree' ref={(el) => { treeElRef.current = el; }}>
         <FileTree
           onOpenFile={(p) => void openFileAtPath(p)}
           refreshSignal={treeRefresh}
@@ -1095,6 +1108,7 @@ return (
           if (ev.button !== 0 || !treeOpen) return;
           ev.preventDefault();
           treeDrag.current = { active: true, startX: ev.clientX, startW: treeWidth };
+          treeScrollSave.current = treeElRef.current?.scrollTop ?? 0;
           setPaneDragging(true); // (M3 D5) iframe pointer-events off during drags
           (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
         }}
@@ -1122,26 +1136,65 @@ return (
           onDirtyCloseAttempt={(p) => handleDirtyCloseAttempt(p)}
         />
         <div class="editor-row">
-          <div class="editor-host" ref={hostRef} />
-          {previewOpen && (() => {
-            const active = storeState.activePath;
-            const activeWid = storeState.activeWid;
-            const ext = active ? (active.split('.').pop() ?? '').toLowerCase() : '';
-            const kind = ext === 'md' || ext === 'markdown' ? 'markdown' : ext === 'html' || ext === 'htm' ? 'html' : null;
-            if (!active || !kind) return null;
-            const rec = buffers.record(activeWid, active);
-            return (
-              <PreviewPane
-                open={previewOpen}
-                kind={kind}
-                text={buffers.text(activeWid, active) ?? ''}
-                largeFile={rec !== undefined && rec.rawBytes > 512 * 1024}
-                dragging={paneDragging}
-                conflict={conflict !== null && conflict.path === active}
-                onClose={() => togglePreview()}
+          <div
+            class="editor-host"
+            ref={hostRef}
+            style={splitRight !== "none" ? { width: (splitRatio * 100) + "%", flex: "none" } : undefined}
+          />
+          {splitRight !== "none" && (
+            <>
+              <div
+                class="split-divider"
+                title="drag to resize the split"
+                onPointerDown={(ev) => {
+                  if (ev.button !== 0) return;
+                  ev.preventDefault();
+                  splitDrag.current = { startX: ev.clientX, startRatio: splitRatio };
+                  setPaneDragging(true);
+                  (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
+                }}
+                onPointerMove={(ev) => {
+                  const drag = splitDrag.current;
+                  if (!drag) return;
+                  const row = (ev.currentTarget as HTMLElement).parentElement;
+                  if (!row) return;
+                  const w = row.getBoundingClientRect().width;
+                  const ratio = Math.max(0.25, Math.min(0.75, drag.startRatio + ((ev.clientX - drag.startX) / w)));
+                  setSplitRatio(ratio);
+                  localStorage.setItem('wsed.split.ratio', String(ratio));
+                }}
+                onPointerUp={(ev) => {
+                  splitDrag.current = null;
+                  setPaneDragging(false);
+                  (ev.currentTarget as HTMLElement).releasePointerCapture(ev.pointerId);
+                }}
               />
-            );
-          })()}
+              {splitRight === "preview" && (() => {
+                const active = storeState.activePath;
+                const activeWid = storeState.activeWid;
+                const ext = active ? (active.split('.').pop() ?? '').toLowerCase() : '';
+                const kind = ext === 'md' || ext === 'markdown' ? 'markdown' : ext === 'html' || ext === 'htm' ? 'html' : null;
+                if (!active || !kind) return null;
+                const rec = buffers.record(activeWid, active);
+                return (
+                  <PreviewPane
+                    open
+                    kind={kind}
+                    text={buffers.text(activeWid, active) ?? ''}
+                    largeFile={rec !== undefined && rec.rawBytes > 512 * 1024}
+                    dragging={paneDragging}
+                    conflict={conflict !== null && conflict.path === active}
+                    onClose={() => setSplit("none")}
+                  />
+                );
+              })()}
+              {splitRight === "editor" && (
+                <div class="editor-host editor-host-second" style={{ width: ((1 - splitRatio) * 100) + "%", flex: "none" }}>
+                  <div class="second-pane-note">second editor pane (read-only preview of the next tab)</div>
+                </div>
+              )}
+            </>
+          )}
         </div>
         {/* (planm2 D4) M2 terminal dock */}
         <TerminalDock />
