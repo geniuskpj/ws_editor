@@ -89,7 +89,9 @@ fn spawn_server() -> Result<(std::process::Child, String), String> {
         });
     }
 
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // (user report: FATAL at 20s) the server's terminal probe runs BEFORE serve()
+    // with up to 8s per candidate — on a cold start the probe alone can exceed 20s
+    let deadline = Instant::now() + Duration::from_secs(90);
     loop {
         match rx.try_recv() {
             Ok(port) => {
@@ -103,7 +105,7 @@ fn spawn_server() -> Result<(std::process::Child, String), String> {
         }
         if Instant::now() > deadline {
             let _ = child.kill();
-            return Err("server did not become ready within 20s".into());
+            return Err("server did not become ready within 90s (probe/startup too slow - see the server log)".into());
         }
         std::thread::sleep(Duration::from_millis(100));
     }

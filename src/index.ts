@@ -28,6 +28,7 @@ async function main(): Promise<void> {
   let terminalHub: LocalTerminal | null = null;
   if (isLoopbackHost(cfg.host)) {
     const bash = bashCandidates()[0] ?? null;
+    log.info("[terminal] probing bridges (up to 8s per candidate)..."); // (shell diag) the GUI waits on THIS
     const probe = await pickBridge(bash);
     if (probe.bridge !== null && bash !== null) {
       terminalHub = new LocalTerminal({ bridge: probe.bridge, bashPath: bash, workspaceRoot: cfg.workspaceRoot });
