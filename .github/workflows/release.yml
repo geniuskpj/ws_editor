@@ -133,39 +133,15 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           if [ -d src-tauri ]; then
-            echo "src-tauri exists — building the real app (later milestones)"
+            echo "src-tauri exists - building the real app (later milestones)"
           else
             mkdir -p src-tauri/src src-tauri/icons
-            printf '%s' \
-              '[package]' \
-              'name = "ws-editor-shell"' \
-              'version = "0.1.0"' \
-              'edition = "2021"' \
-              '' \
-              '[build-dependencies]' \
-              'tauri-build = { version = "2", features = [] }' \
-              '' \
-              '[dependencies]' \
-              'tauri = { version = "2", features = [] }' > src-tauri/Cargo.toml
-            printf '%s' \
-              '{' \
-              '  "productName": "ws_editor",' \
-              '  "version": "0.1.0",' \
-              '  "identifier": "dev.wseditor.shell",' \
-              '  "build": { "frontendDist": "../dist/public" },' \
-              '  "app": { "windows": [{ "title": "ws_editor", "width": 800, "height": 600 }], "security": { "csp": null } },' \
-              '  "bundle": { "active": true, "icon": ["icons/icon.png"] }' \
-              '}' > src-tauri/tauri.conf.json
-            printf '%s' 'fn main() { tauri_build::build() }' > src-tauri/build.rs
-            printf '%s' \
-              '#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]' \
-              'fn main() {' \
-              '  tauri::Builder::default().run(tauri::generate_context!())' \
-              '    .expect("tauri probe failed to run");' \
-              '}' > src-tauri/src/main.rs
-            # a valid PNG icon (a renamed-PNG .ico FAILS tauri-build's ico validation
-            # - PNG-only bundle icons are valid for the deb/nsis probes)
-            printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > src-tauri/icons/icon.png
+          python3 -c "import pathlib; pathlib.Path('src-tauri/Cargo.toml').write_text(chr(10).join(['[package]', 'name = \"ws-editor-shell\"', 'version = \"0.1.0\"', 'edition = \"2021\"', '', '[build-dependencies]', 'tauri-build = { version = 2, features = [] }', '', '[dependencies]', 'tauri = { version = 2, features = [] }']))"
+          python3 -c "import pathlib; pathlib.Path('src-tauri/tauri.conf.json').write_text(chr(10).join(['{\"productName\":\"ws_editor\",\"version\":\"0.1.0\",\"identifier\":\"dev.wseditor.shell\",\"build\":{\"frontendDist\":\"../dist/public\"},\"app\":{\"windows\":[{\"title\":\"ws_editor\",\"width\":800,\"height\":600}],\"security\":{\"csp\":null}},\"bundle\":{\"active\":true,\"icon\":[\"icons/icon.png\"]}}']))"
+          python3 -c "import pathlib; pathlib.Path('src-tauri/build.rs').write_text(chr(10).join(['fn main() { tauri_build::build() }']))"
+          python3 -c "import pathlib; pathlib.Path('src-tauri/src/main.rs').write_text(chr(10).join(['#![cfg_attr(not(debug_assertions), windows_subsystem = \"windows\")]', 'fn main() {', '  tauri::Builder::default()', '    .run(tauri::generate_context!())', '    .expect(\"tauri probe failed\");', '}']))"
+          printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > src-tauri/icons/icon.png
+            echo 'scaffold generated'
           fi
 
       - name: Install the Rust target + native/cross prerequisites (pi-web-ui pattern)
