@@ -133,30 +133,27 @@ jobs:
       - name: Scaffold minimal src-tauri (only if the repo has none)
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         run: |
-          if [ -d src-tauri ]; then
-            echo "src-tauri exists - building the real app (later milestones)"
-          else
-            mkdir -p src-tauri/src src-tauri/icons
-          python3 -c "import pathlib; pathlib.Path('src-tauri/Cargo.toml').write_text(chr(10).join(['[package]', 'name = \"ws-editor-shell\"', 'version = \"0.1.0\"', 'edition = \"2021\"', '', '[build-dependencies]', 'tauri-build = { version = \"2\", features = [] }', '', '[dependencies]', 'tauri = { version = \"2\", features = [] }']))"
-          python3 -c "import pathlib; pathlib.Path('src-tauri/tauri.conf.json').write_text(chr(10).join(['{\"productName\":\"ws_editor\",\"version\":\"0.1.0\",\"identifier\":\"dev.wseditor.shell\",\"build\":{\"frontendDist\":\"../dist/public\"},\"app\":{\"windows\":[{\"title\":\"ws_editor\",\"width\":800,\"height\":600}],\"security\":{\"csp\":null}},\"bundle\":{\"active\":true,\"icon\":[\"icons/icon.png\"]}}']))"
-          python3 -c "import pathlib; pathlib.Path('src-tauri/build.rs').write_text(chr(10).join(['fn main() { tauri_build::build() }']))"
-          python3 -c "import pathlib; pathlib.Path('src-tauri/src/main.rs').write_text(chr(10).join(['#![cfg_attr(not(debug_assertions), windows_subsystem = \"windows\")]', 'fn main() {', '  tauri::Builder::default()', '    .run(tauri::generate_context!())', '    .expect(\"tauri probe failed\");', '}']))"
+          # (merge-gate fix) per-FILE idempotence: src-tauri/ exists in the repo
+          # (src/main.rs is committed) — generate each missing file individually
+          mkdir -p src-tauri/src src-tauri/icons
+          [ -f src-tauri/Cargo.toml ] || python3 -c "import pathlib; pathlib.Path('src-tauri/Cargo.toml').write_text(chr(10).join(['[package]', 'name = \"ws-editor-shell\"', 'version = \"0.1.0\"', 'edition = \"2021\"', '', '[build-dependencies]', 'tauri-build = { version = \"2\", features = [] }', '', '[dependencies]', 'tauri = { version = \"2\", features = [] }']))"
+          [ -f src-tauri/tauri.conf.json ] || python3 -c "import pathlib; pathlib.Path('src-tauri/tauri.conf.json').write_text(chr(10).join(['{\"productName\":\"ws_editor\",\"version\":\"0.1.0\",\"identifier\":\"dev.wseditor.shell\",\"build\":{\"frontendDist\":\"../dist/public\"},\"app\":{\"windows\":[{\"title\":\"ws_editor\",\"width\":800,\"height\":600}],\"security\":{\"csp\":null}},\"bundle\":{\"active\":true,\"icon\":[\"icons/icon.png\"]}}']))"
+          [ -f src-tauri/build.rs ] || python3 -c "import pathlib; pathlib.Path('src-tauri/build.rs').write_text(chr(10).join(['fn main() { tauri_build::build() }']))"
           printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > src-tauri/icons/icon.png
-          # (fix) a REAL .ico: wrap the PNG in a valid ICO container (6-byte
-          # ICONDIR + 16-byte ICONDIRENTRY + the PNG payload  the ICO spec's
-          # PNG-compressed entry). A renamed PNG fails tauri-build's validation.
-          python3 -c "import struct,pathlib,os; w=h=32; px=bytes([136,20,108,255])*1024; hdr=struct.pack('<IiiHHIIiiII',40,w,h*2,1,32,0,len(px)+h*4,0,0,0,0); andmask=bytes(h*4); img=hdr+px+andmask; entry=struct.pack('<BBBBHHII',w%256,h%256,0,0,1,32,len(img),22); os.makedirs('src-tauri/icons',exist_ok=True); pathlib.Path('src-tauri/icons/icon.ico').write_bytes(bytes([0,0,1,0,1,0])+entry+img)"
-            echo 'scaffold generated'
-          fi
+          [ -f src-tauri/icons/icon.ico ] || python3 -c "import struct,pathlib,os; w=h=32; px=bytes([136,20,108,255])*1024; hdr=struct.pack('<IiiHHIIiiII',40,w,h*2,1,32,0,len(px)+h*4,0,0,0,0); andmask=bytes(h*4); img=hdr+px+andmask; entry=struct.pack('<BBBBHHII',w%256,h%256,0,0,1,32,len(img),22); os.makedirs('src-tauri/icons',exist_ok=True); pathlib.Path('src-tauri/icons/icon.ico').write_bytes(bytes([0,0,1,0,1,0])+entry+img)"
+          echo 'scaffold ready (per-file generated)'
 
       - name: Install the Rust target + native/cross prerequisites (pi-web-ui pattern)
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         run: |
           rustup target add x86_64-unknown-linux-gnu x86_64-pc-windows-msvc
-          sudo apt-get update
+          for i in 1 2 3; do sudo apt-get update && break || sleep 10; done
           sudo apt-get install -y build-essential curl wget file zip unzip libxdo-dev libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev lld llvm clang
-          test -s src-tauri/icons/icon.png
-          test -s src-tauri/icons/icon.ico # (neon F1.4) the Windows resource file must exist
+          echo "--- diagnostics ---"
+          ls -la src-tauri/icons/ 2>/dev/null || echo "no icons dir"
+          ls -la src-tauri/src/ 2>/dev/null || echo "no src dir"
+          test -s src-tauri/icons/icon.png || { echo "::error::icon.png missing"; exit 1; }
+          test -s src-tauri/icons/icon.ico || { echo "::error::icon.ico missing (generated by the scaffold step)"; exit 1; }
 
       - name: Install cargo-xwin (Windows cross build)
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -223,13 +220,18 @@ jobs:
           if [ -f src-tauri/target/x86_64-pc-windows-msvc/release/ws-editor-shell.exe ]; then
             cp src-tauri/target/x86_64-pc-windows-msvc/release/ws-editor-shell.exe release/tauri/ws_editor-gui-windows-x64.exe
           fi
+          # (user fix) the SERVER exe + .env.example sit NEXT TO the gui exe —
+          # the shell spawns the server from its own directory
+          cp release/ws_editor-linux-x64 release/tauri/ 2>/dev/null || true
+          cp release/ws_editor-windows-x64.exe release/tauri/ 2>/dev/null || true
+          cp .env.example release/tauri/ 2>/dev/null || true
           ls -la release/tauri release/docs
 
       - name: Generate SHA-256 checksums
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         working-directory: release
         run: |
-          for f in ws_editor-windows-x64.exe ws_editor-linux-x64 .env.example LICENSE THIRD-PARTY-NOTICES.md docs/remote.md docs/terminal.md docs/README-release.md; do
+          for f in ws_editor-windows-x64.exe ws_editor-linux-x64 .env.example LICENSE THIRD-PARTY-NOTICES.md tauri/ws_editor-linux-x64 tauri/ws_editor-windows-x64.exe docs/remote.md docs/terminal.md docs/README-release.md; do
             [ -f "$f" ] && sha256sum "$f" >> SHA256SUMS.txt
           done
           cat SHA256SUMS.txt
