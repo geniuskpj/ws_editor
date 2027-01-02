@@ -10,8 +10,7 @@ import { attachSshRoutes } from "./server/ssh/routes";
 import { ConnectionManager } from "./server/ssh/manager";
 import { KnownHosts } from "./server/ssh/knownHosts";
 import path from "node:path";
-import { LocalTerminal } from "./terminal/local";
-import { bashCandidates, pickBridge } from "./terminal/probe";
+import { LazyTerminalHub } from "./terminal/lazyHub";
 import { isLoopbackHost } from "./shared/net";
 import { initLog, log } from "./shared/log";
 
@@ -25,32 +24,11 @@ async function main(): Promise<void> {
   // (neon-index #3) probe + hub + signal handlers BEFORE serve() — the old
   // order listened first, so early terminal clients/signals hit a half-wired
   // server
-  let terminalHub: LocalTerminal | null = null;
-  if (isLoopbackHost(cfg.host)) {
-    const bash = bashCandidates()[0] ?? null;
-    // (pi-web-ui pattern) the GUI sets WSEDIT_TERM_BRIDGE=pipes: the pty probe
-    // HANGS in the GUI-spawned context (no console for script.exe/conhost) -
-    // the pipes tier needs no probe at all
-    if (process.env.WSEDIT_TERM_BRIDGE === "pipes") {
-      terminalHub = new LocalTerminal({
-        bridge: { kind: "pipes", exe: bash ?? "bash", label: "pipes" },
-        bashPath: bash ?? "bash",
-        workspaceRoot: cfg.workspaceRoot,
-      });
-      log.info("[terminal] ready: pipes tier (GUI mode, no probe)");
-    } else {
-      log.info("[terminal] probing bridges (up to 8s per candidate)...");
-      const probe = await pickBridge(bash);
-      if (probe.bridge !== null && bash !== null) {
-        terminalHub = new LocalTerminal({ bridge: probe.bridge, bashPath: bash, workspaceRoot: cfg.workspaceRoot });
-        log.info(`[terminal] ready: ${probe.bridge.label}`);
-      } else {
-        log.info(`[terminal] unavailable: ${probe.notes.join(" | ") || "no bridge proven"}`);
-      }
-    }
-  } else {
-    log.info("[terminal] disabled (non-loopback bind)");
-  }
+  // (user decision: terminal opens on BUTTON CLICK) NO terminal work at
+  // startup - no probe, no hub construction. The lazy hub probes ONCE on
+  // the first session-open request (hard budget), falling back to pipes.
+  const terminalHub = new LazyTerminalHub(cfg.workspaceRoot);
+  log.info("[terminal] lazy hub ready - the probe runs on the first session open");
 
   const server = serve({ fetch: app.fetch, port: cfg.port, hostname: cfg.host }, (info: AddressInfo) => {
     // (E7 follow-up) print the token unless the user set WSEDIT_TOKEN themselves

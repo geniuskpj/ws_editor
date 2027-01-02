@@ -9,7 +9,33 @@ import type { ServerType } from "@hono/node-server";
 import { WebSocketServer, WebSocket } from "ws";
 import { AppError } from "../shared/errors";
 import { log } from "../shared/log";
-import type { LocalTerminal } from "./local";
+/** (M6 lazy hub) the structural surface the routes consume — LocalTerminal
+   *  and LazyTerminalHub both satisfy it. */
+/** (M6 lazy hub) the per-session surface the WS attach path consumes —
+ *  structurally satisfied by LocalSession (terminal/local). */
+export interface TerminalSessionLike {
+  readonly id: string;
+  readonly info: import("../terminal/types").TerminalInfo;
+  /** (byte cursor) the ack clamp + overlap trim read this */
+  readonly totalEver: number;
+  write(data: string): void;
+  resize(cols: number, rows: number): void;
+  onData(cb: (chunk: string) => void): () => void;
+  onState(cb: (s: import("../terminal/types").TerminalState, note?: string) => void): () => void;
+  replayFrom(after: number | null): { data: string; from: number; next: number; truncated: boolean };
+  close(): Promise<void>;
+}
+
+export interface TerminalHubLike {
+  open(opts: { cols: number; rows: number }): Promise<{
+    id: string;
+    info: { id: string; state: string; backend: string };
+  }>;
+  sessions(): readonly { id: string; state: string; backend: string }[];
+  session(id: string): TerminalSessionLike | null;
+  close(id: string): Promise<void>;
+  reset(id: string): Promise<void>;
+}
 import { isLoopbackHost, originAllowed, parseOrigin } from "../shared/net";
 import { buildAllowlist } from "../middleware/requestGate";
 
@@ -28,7 +54,7 @@ function tokenMatches(got: string, expected: string): boolean {
 export function attachTerminalRoutes(
   server: ServerType,
   app: { get: (p: string, h: unknown) => void; post: (p: string, h: unknown) => void; delete: (p: string, h: unknown) => void },
-  hub: LocalTerminal,
+  hub: TerminalHubLike,
   opts: { token: string; originExtra: readonly string[]; host: string; attachTimeoutMs?: number; pendingCap?: number },
 ): void {
   // (planm2 D5) the terminal is arbitrary code execution behind the token —
@@ -123,7 +149,7 @@ export function attachTerminalRoutes(
     let unsubState: (() => void) | null = null;
     let ackNext = 0;
     let lastAckAt = Date.now();
-    let session: import("./local").LocalSession | null = null;
+    let session: TerminalSessionLike | null = null;
 
     const fail = (reason: string): void => {
       try {

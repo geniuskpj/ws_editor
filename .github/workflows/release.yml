@@ -203,35 +203,39 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         continue-on-error: true # skipped when the cargo builds failed (the Bun executables still ship)
         run: |
-          mkdir -p release/tauri release/docs
-          # (neon F-T2.2) legal artifacts — THIRD-PARTY-NOTICES ships; LICENSE is
-          # the user's choice (no LICENSE file exists yet — flagged to them)
+          mkdir -p release/desktop release/docs
+          # (neon F-T2.2) legal artifacts ship first
           cp THIRD-PARTY-NOTICES.md release/
           cp LICENSE release/
-          # (neon F1.2) docs + env FIRST — a missing tauri binary must not skip
-          # the legal/config artifacts
           cp .env.example release/
           cp docs/remote.md docs/terminal.md docs/README-release.md release/docs/
-          # (neon F1.2) per-binary guards — one missing desktop exe must not
-          # abort the staging of the other
+          # (per-binary guards) the desktop bundle = gui exe + SERVER exe side by
+          # side (the shell spawns the server from its own directory)
           if [ -f src-tauri/target/x86_64-unknown-linux-gnu/release/ws-editor-shell ]; then
-            cp src-tauri/target/x86_64-unknown-linux-gnu/release/ws-editor-shell release/tauri/ws_editor-gui-linux-x64
+            cp src-tauri/target/x86_64-unknown-linux-gnu/release/ws-editor-shell release/desktop/ws_editor-gui-linux-x64
+            cp release/ws_editor-linux-x64 release/desktop/ws_editor-server-linux-x64
+            cp .env.example release/desktop/
           fi
           if [ -f src-tauri/target/x86_64-pc-windows-msvc/release/ws-editor-shell.exe ]; then
-            cp src-tauri/target/x86_64-pc-windows-msvc/release/ws-editor-shell.exe release/tauri/ws_editor-gui-windows-x64.exe
+            cp src-tauri/target/x86_64-pc-windows-msvc/release/ws-editor-shell.exe release/desktop/ws_editor-gui-windows-x64.exe
+            cp release/ws_editor-windows-x64.exe release/desktop/ws_editor-server-windows-x64.exe
+            cp .env.example release/desktop/
           fi
-          # (user fix) the SERVER exe + .env.example sit NEXT TO the gui exe —
-          # the shell spawns the server from its own directory
-          cp release/ws_editor-linux-x64 release/tauri/ 2>/dev/null || true
-          cp release/ws_editor-windows-x64.exe release/tauri/ 2>/dev/null || true
-          cp .env.example release/tauri/ 2>/dev/null || true
-          ls -la release/tauri release/docs
+          # (release-flow fix) per-OS DESKTOP ARCHIVES — one file per OS with
+          # gui + server + env together (the sidecar layout users need)
+          if [ -f release/desktop/ws_editor-gui-linux-x64 ]; then
+            tar -czf release/ws_editor-desktop-linux-x64.tar.gz -C release/desktop .
+          fi
+          if [ -f release/desktop/ws_editor-gui-windows-x64.exe ]; then
+            (cd release/desktop && zip -q ../ws_editor-desktop-windows-x64.zip ws_editor-gui-windows-x64.exe ws_editor-server-windows-x64.exe .env.example)
+          fi
+          ls -la release/ release/desktop
 
       - name: Generate SHA-256 checksums
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         working-directory: release
         run: |
-          for f in ws_editor-windows-x64.exe ws_editor-linux-x64 .env.example LICENSE THIRD-PARTY-NOTICES.md tauri/ws_editor-linux-x64 tauri/ws_editor-windows-x64.exe docs/remote.md docs/terminal.md docs/README-release.md; do
+          for f in ws_editor-windows-x64.exe ws_editor-linux-x64 ws_editor-desktop-*.zip ws_editor-desktop-*.tar.gz .env.example LICENSE THIRD-PARTY-NOTICES.md docs/remote.md docs/terminal.md docs/README-release.md; do
             [ -f "$f" ] && sha256sum "$f" >> SHA256SUMS.txt
           done
           cat SHA256SUMS.txt
@@ -242,11 +246,31 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ws_editor-${{ github.ref_name }}
-          path: release/
+          path: |
+            release/ws_editor-windows-x64.exe
+            release/ws_editor-linux-x64
+            release/ws_editor-desktop-*
+            release/.env.example
+            release/LICENSE
+            release/THIRD-PARTY-NOTICES.md
+            release/docs/
+            release/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Create draft GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the staged release files
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
+        with:
+          name: ws_editor-${{ github.ref_name }}
+          path: release
+
+      - name: Create draft GitHub release (per-file assets)
         uses: softprops/action-gh-release@da05d552573ad5aba039eaac05058a918a7bf631 # v2
         with:
           draft: true
@@ -254,4 +278,11 @@ jobs:
           files: |
             release/ws_editor-windows-x64.exe
             release/ws_editor-linux-x64
+            release/ws_editor-desktop-windows-x64.zip
+            release/ws_editor-desktop-linux-x64.tar.gz
+            release/.env.example
+            release/LICENSE
+            release/THIRD-PARTY-NOTICES.md
+            release/docs/**
             release/SHA256SUMS.txt
+
