@@ -249,7 +249,9 @@ fn main() {
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_default();
-    let token_path = exe_dir.join("data").join("token");
+    // (astra fix 5) read the token from the SAME data dir the server uses
+    // (WSEDIT_DATA_DIR) — the exe-dir guess mismatched on fresh installs
+    let token_path = data_dir().join("token");
     if let Ok(tok) = std::fs::read_to_string(&token_path) {
         let tok = tok.trim().to_string();
         if !tok.is_empty() {
@@ -269,9 +271,20 @@ fn main() {
     {
         let child = Arc::clone(&server_child);
         std::thread::spawn(move || {
-            let mut guard = child.lock().unwrap_or_else(|p| p.into_inner());
-            let _ = guard.wait();
-            log("server process exited");
+            // (astra fix 3) poll with SHORT lock holds — holding the mutex
+            // across wait() deadlocked the final kill (the lock was never
+            // released while the server lived)
+            loop {
+                let exited = {
+                    let mut guard = child.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.try_wait().map(|r| r.is_some()).unwrap_or(false)
+                };
+                if exited {
+                    log("server process exited");
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
         });
     }
 
