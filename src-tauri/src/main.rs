@@ -142,15 +142,25 @@ fn spawn_server(port: u16) -> Result<std::process::Child, String> {
     {
         let shell_pid = std::process::id();
         let server_pid = child.id();
-        let ps_script = format!(
-            "$shell={sp};$server={sv};while($true){{Start-Sleep -Seconds 2;if(-not (Get-Process -Id $shell -ErrorAction SilentlyContinue)){{taskkill /T /F /PID $server 2>$null;break}}}}",
-            sp = shell_pid,
-            sv = server_pid
-        );
+        // (astra merge-gate #2) PID-reuse guard: the watchdog exits WITHOUT
+        // killing when (a) the server is already gone, or (b) the PID now
+        // belongs to a DIFFERENT exe (the server path rides in the env)
+        let ps_script = String::new() +
+            "$shell=" + &shell_pid.to_string() +
+            ";$server=" + &server_pid.to_string() +
+            ";while($true){" +
+            "Start-Sleep -Seconds 2;" +
+            "$p=Get-Process -Id $server -ErrorAction SilentlyContinue;" +
+            "if(-not $p){break};" +
+            "if($p.Path -ne $env:WSEDIT_SERVER_EXE){break};" +
+            "if(-not (Get-Process -Id $shell -ErrorAction SilentlyContinue)){" +
+            "taskkill /T /F /PID $server 2>$null;break}" +
+            "}";
         // (desktop-fix 2, astra round-4) the watchdog PS process ALSO got a
         // visible window — build the Command, hide it, then spawn
         let mut wd = Command::new("powershell");
         wd.args(["-NoProfile", "-Command", &ps_script])
+            .env("WSEDIT_SERVER_EXE", &server)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -304,6 +314,53 @@ fn main() {
         });
     }
 
+    let kill_child = {
+        let child = Arc::clone(&server_child);
+        // (astra merge-gate r2 #2) the ROOT kill leaves bash children alive —
+        // tree-kill first on windows (fire-and-forget; the root kill reaps)
+        let server_pid = server_child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .id();
+        move || {
+            let kill_result = {
+                let mut guard = child
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                // (astra merge-gate r3 #2) tree-kill ONLY while the handle is
+                // still alive (try_wait Ok(None)) — a reaped PID can be reused
+                // by an unrelated process; #[cfg] keeps linux compiling
+                #[cfg(windows)]
+                if guard.try_wait().map(|s| s.is_none()).unwrap_or(false) {
+                    use std::os::windows::process::CommandExt;
+                    // (astra merge-gate r4) one retry, and a LOGGED failure —
+                    // the tree-kill is best-effort; the guaranteed mechanism
+                    // (Job Object + KILL_ON_JOB_CLOSE) was attempted and broke
+                    // the cross-compile CI twice (windows-crate features), so
+                    // it is a documented M7 job, not silently dropped
+                    for attempt in 1..=2 {
+                        let mut tk = Command::new("taskkill");
+                        tk.args(["/T", "/F", "/PID", &server_pid.to_string()]);
+                        tk.creation_flags(0x0800_0000);
+                        let ok = tk
+                            .status()
+                            .map(|s| s.success())
+                            .unwrap_or(false);
+                        if ok {
+                            break;
+                        }
+                        log(&format!(
+                            "tree-kill attempt {attempt} failed — retrying"
+                        ));
+                    }
+                }
+                guard.kill()
+            };
+            if let Err(e) = kill_result {
+                log(&format!("server kill failed: {e}"));
+            }
+        }
+    };
     let run_result = tauri::Builder::default()
         .setup(move |app| {
             let win = tauri::WebviewWindowBuilder::new(
@@ -317,18 +374,26 @@ fn main() {
             let _ = win.set_focus();
             Ok(())
         })
-        .run(tauri::generate_context!());
+        .build(tauri::generate_context!())
+        .and_then(|app| {
+            // (astra merge-gate #1) Builder::run consumes the app and the
+            // post-run kill is NOT guaranteed to execute — kill in the
+            // RunEvent::Exit callback instead (covers graceful exits on
+            // BOTH OSes; linux has no watchdog)
+            // (astra merge-gate r2 #1) the closure is move + non-Copy — give
+            // the exit callback a CLONE and keep the original for the error path
+            let kill_for_exit = kill_child.clone();
+            app.run(move |_app, event| {
+                if let tauri::RunEvent::Exit = event {
+                    log("RunEvent::Exit — stopping the server");
+                    kill_for_exit();
+                }
+            });
+            Ok(())
+        });
     if let Err(e) = run_result {
         log(&format!("FATAL: tauri run loop exited: {e}"));
     }
-    log("shell exiting — stopping the server");
-    let kill_result = {
-        let mut guard = server_child
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.kill()
-    };
-    if let Err(e) = kill_result {
-        log(&format!("server kill failed: {e}"));
-    }
+    // (belt+braces) if RunEvent::Exit never fired (error path), kill here
+    kill_child();
 }
