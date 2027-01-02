@@ -49,51 +49,6 @@ fn data_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("data"))
 }
 
-/// (astra fix B) the Windows Job Object: the server + its terminal children
-/// die WHEN THE SHELL DIES — no orphaned servers, on any exit path (normal
-/// close, panic, forced kill). Created BEFORE the server spawns; assigned via
-/// CREATE_BREAKAWAY_FROM_JOB? No — the child inherits the job automatically
-/// when the job has JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and no breakaway.
-fn create_kill_on_close_job() -> Result<windows::Win32::Foundation::HANDLE, String> {
-    use windows::Win32::System::JobObjects::{
-        CreateJobObjectW, SetInformationJobObject, JobObjectExtendedLimitInformation,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectInfoClass,
-    };
-    unsafe {
-        let job = CreateJobObjectW(None, None).map_err(|e| format!("CreateJobObjectW: {e}"))?;
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags =
-            windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(
-            job,
-            JobObjectInfoClass::JobObjectExtendedLimitInformation,
-            &limits as *const _ as *const core::ffi::c_void,
-            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        )
-        .map_err(|e| format!("SetInformationJobObject: {e}"))?;
-        Ok(job)
-    }
-}
-
-/// assign the spawned child to the job (the Windows API: assign AFTER spawn —
-/// the tiny race is acceptable because the alternative (CreateProcessW with
-/// PROC_THREAD_ATTRIBUTE_JOB_LIST) needs a much larger rewrite)
-#[cfg(windows)]
-fn assign_to_job(child: &std::process::Child, job: &windows::Win32::Foundation::HANDLE) -> Result<(), String> {
-    use windows::Win32::System::Threading::SetInformationJobObject;
-    use windows::Win32::Foundation::HANDLE;
-    let handle = HANDLE(child.id() as _); // pseudo-handle via id? NO — OpenProcess needed
-    let _ = handle; let _ = job;
-    // std::process::Child does not expose the raw handle; use AsRawHandle:
-    use std::os::windows::io::AsRawHandle;
-    let raw = child.as_raw_handle();
-    unsafe {
-        let h = HANDLE(raw as _);
-        windows::Win32::System::JobObjects::AssignProcessToJobObject(job, h)
-            .map_err(|e| format!("AssignProcessToJobObject: {e}"))
-    }
-}
-
 fn find_server_exe() -> Option<std::path::PathBuf> {
     let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
     SERVER_NAMES
@@ -170,6 +125,27 @@ fn spawn_server(port: u16) -> Result<std::process::Child, String> {
         .spawn()
         .map_err(|e| format!("failed to spawn {}: {e}", server.display()))?;
     log("server spawned (pipes terminal tier, no probe)");
+    // (astra fix B, watchdog pattern) a PowerShell watchdog kills the ENTIRE
+    // server tree when the SHELL process dies - no windows-crate dependency,
+    // no FFI. The watchdog polls the shell PID every 2s and taskkill /T /F the
+    // server when the shell is gone. On non-windows, the OS reaps naturally.
+    #[cfg(windows)]
+    {
+        let shell_pid = std::process::id();
+        let server_pid = server_child.id();
+        let ps_script = format!(
+            "$shell={sp};$server={sv};while($true){{Start-Sleep -Seconds 2;if(-not (Get-Process -Id $shell -ErrorAction SilentlyContinue)){{taskkill /T /F /PID $server 2>$null;break}}}}",
+            sp = shell_pid,
+            sv = server_pid
+        );
+        let _ = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &ps_script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        log(&format!("watchdog armed (shell {shell_pid} -> server {server_pid})"));
+    }
     // (deadlock fix) the pipes MUST be drained — an unread pipe buffer fills and
     // BLOCKS the server mid-startup (it never reaches listen()). Mirror both
     // streams into the log file.
@@ -239,16 +215,6 @@ fn reqwest_blocking_get(port: u16, path: &str) -> Result<u16, String> {
 
 fn main() {
     log("shell starting");
-    // (astra fix B) the Job Object owns the server + its terminal children:
-    // when the shell dies (ANY path), the job closes and everything dies.
-    #[cfg(windows)]
-    let job = match create_kill_on_close_job() {
-        Ok(j) => Some(j),
-        Err(e) => {
-            log(&format!("FATAL: job object failed: {e}"));
-            return;
-        }
-    };
     let port = match stable_port() {
         Ok(p) => p,
         Err(msg) => {
@@ -265,15 +231,7 @@ fn main() {
             return;
         }
     }
-    #[cfg(windows)]
-    if let Some(job) = &job {
-        if let Err(e) = assign_to_job(&server_child, job) {
-            log(&format!("FATAL: job assignment failed: {e} - stopping (no orphaned server)"));
-            let _ = server_child.kill();
-            return;
-        }
-        log("server assigned to the kill-on-close job");
-    };
+;
 
     // readiness: HTTP health check against the KNOWN port (up to 45s — the
     // server's own startup is short, but cold caches exist)

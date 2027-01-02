@@ -116,3 +116,20 @@ Remaining: the tauri cargo build's rustc panic is NON-BLOCKING (needs the CI log
 from the Actions page to fix); the desktop archives ship the gui + server +
 env + docs but the gui's sidecar spawn of the server was verified only on the
 user's machine (their log shows the pipes-tier spawn working).
+
+## v0.10.0 (2027-01-02) — the desktop terminal + orphaned-server round
+- The terminal-not-working root cause: the GUI-spawned server's pty probe HANGS
+  (script.exe/conhost need a console) -> the LazyTerminalHub probe was deferred
+  to the first click, which still hung THE CLICK. pi-web-ui's pattern adopted:
+  the desktop shell sets WSEDIT_TERM_BRIDGE=pipes -> the server uses the PIPES
+  tier (bash directly, COLUMNS/LINES env, no script.exe, no probe) — the
+  terminal works on the first click.
+- The orphaned-server fix: a PowerShell WATCHDOG (polls the shell PID, taskkill
+  /T /F the server tree when the shell dies) — the windows-crate FFI approach
+  failed (the Win32 features didn't resolve in the CI bundle).
+- The per-OS desktop archives now include docs/; the release tolerates missing
+  desktop archives (fail_on_unmatched_files: false).
+- MIT LICENSE added.
+- Remaining (M7): the second editor pane (placeholder), real multi-resolution
+  icons via `tauri icon`, the release notes/changelog, Windows installer
+  signing decisions.
