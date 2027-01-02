@@ -132,7 +132,7 @@ fn spawn_server(port: u16) -> Result<std::process::Child, String> {
     #[cfg(windows)]
     {
         let shell_pid = std::process::id();
-        let server_pid = server_child.id();
+        let server_pid = child.id();
         let ps_script = format!(
             "$shell={sp};$server={sv};while($true){{Start-Sleep -Seconds 2;if(-not (Get-Process -Id $shell -ErrorAction SilentlyContinue)){{taskkill /T /F /PID $server 2>$null;break}}}}",
             sp = shell_pid,
