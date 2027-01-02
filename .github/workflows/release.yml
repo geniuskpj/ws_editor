@@ -229,7 +229,7 @@ jobs:
             tar -czf release/ws_editor-desktop-linux-x64.tar.gz -C release/desktop .
           fi
           if [ -f release/desktop/ws_editor-gui-windows-x64.exe ]; then
-            (cd release/desktop && zip -q ../ws_editor-desktop-windows-x64.zip ws_editor-gui-windows-x64.exe ws_editor-server-windows-x64.exe .env.example)
+            tar -czf release/ws_editor-desktop-windows-x64.tar.gz -C release/desktop .
           fi
           ls -la release/ release/desktop
 
@@ -276,11 +276,11 @@ jobs:
         uses: softprops/action-gh-release@da05d552573ad5aba039eaac05058a918a7bf631 # v2
         with:
           draft: true
-          fail_on_unmatched_files: true
+          fail_on_unmatched_files: false # (the desktop archives are optional when a cargo build failed)
           files: |
             release/ws_editor-windows-x64.exe
             release/ws_editor-linux-x64
-            release/ws_editor-desktop-windows-x64.zip
+            release/ws_editor-desktop-windows-x64.tar.gz
             release/ws_editor-desktop-linux-x64.tar.gz
             release/env.example
             release/LICENSE

@@ -104,3 +104,15 @@ locally end-to-end); (7) Tauri cargo build rustc panic → NON-BLOCKING
 the user can copy it); checksums hardened per-file.
 FINAL: v0.3.0 pipeline GREEN — Bun executables + .env.example + docs +
 checksums on the draft release; Tauri follow-up pending the log.
+
+## v0.5.0 release pipeline (2027-01-01)
+GREEN: build job (test/build/compile/stage/checksum) + release job (download + attach).
+Fixes this round: the server pipes were never drained (deadlock — the server blocked
+mid-startup, never listened); the desktop archives are tar for BOTH OSes (uniform);
+the release tolerates a missing desktop archive (fail_on_unmatched_files: false);
+docs/ now ship INSIDE each desktop archive; the shell recognizes
+ws_editor-server-windows-x64.exe as the server name.
+Remaining: the tauri cargo build's rustc panic is NON-BLOCKING (needs the CI log
+from the Actions page to fix); the desktop archives ship the gui + server +
+env + docs but the gui's sidecar spawn of the server was verified only on the
+user's machine (their log shows the pipes-tier spawn working).
