@@ -207,7 +207,7 @@ jobs:
           # (neon F-T2.2) legal artifacts ship first
           cp THIRD-PARTY-NOTICES.md release/
           cp LICENSE release/
-          cp .env.example release/
+          cp .env.example release/env.example # (rename to .env at deploy — dotfiles break the release glob)
           cp docs/remote.md docs/terminal.md docs/README-release.md release/docs/
           # (per-binary guards) the desktop bundle = gui exe + SERVER exe side by
           # side (the shell spawns the server from its own directory)
@@ -215,11 +215,13 @@ jobs:
             cp src-tauri/target/x86_64-unknown-linux-gnu/release/ws-editor-shell release/desktop/ws_editor-gui-linux-x64
             cp release/ws_editor-linux-x64 release/desktop/ws_editor-server-linux-x64
             cp .env.example release/desktop/
+            cp docs/remote.md docs/terminal.md docs/README-release.md release/desktop/docs/
           fi
           if [ -f src-tauri/target/x86_64-pc-windows-msvc/release/ws-editor-shell.exe ]; then
             cp src-tauri/target/x86_64-pc-windows-msvc/release/ws-editor-shell.exe release/desktop/ws_editor-gui-windows-x64.exe
             cp release/ws_editor-windows-x64.exe release/desktop/ws_editor-server-windows-x64.exe
             cp .env.example release/desktop/
+            cp docs/remote.md docs/terminal.md docs/README-release.md release/desktop/docs/
           fi
           # (release-flow fix) per-OS DESKTOP ARCHIVES — one file per OS with
           # gui + server + env together (the sidecar layout users need)
@@ -250,7 +252,7 @@ jobs:
             release/ws_editor-windows-x64.exe
             release/ws_editor-linux-x64
             release/ws_editor-desktop-*
-            release/.env.example
+            release/env.example
             release/LICENSE
             release/THIRD-PARTY-NOTICES.md
             release/docs/
@@ -280,7 +282,7 @@ jobs:
             release/ws_editor-linux-x64
             release/ws_editor-desktop-windows-x64.zip
             release/ws_editor-desktop-linux-x64.tar.gz
-            release/.env.example
+            release/env.example
             release/LICENSE
             release/THIRD-PARTY-NOTICES.md
             release/docs/**

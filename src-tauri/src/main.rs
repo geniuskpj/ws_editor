@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 const LOG: &str = "ws_editor-shell.log";
 const SERVER_NAMES: &[&str] = &[
+    "ws_editor-server-windows-x64.exe", // (the desktop-archive name)
     "ws_editor-windows-x64.exe",
+    "ws_editor-server-linux-x64",
     "ws_editor-linux-x64",
     "ws_editor-server.exe",
 ];
@@ -65,10 +67,29 @@ fn spawn_server(port: u16) -> Result<std::process::Child, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to spawn {}: {e}", server.display()))?;
     log("server spawned (pipes terminal tier, no probe)");
+    // (deadlock fix) the pipes MUST be drained — an unread pipe buffer fills and
+    // BLOCKS the server mid-startup (it never reaches listen()). Mirror both
+    // streams into the log file.
+    if let Some(out) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let reader = BufReader::new(out);
+            for line in reader.lines().map_while(Result::ok) {
+                log(&format!("[server] {line}"));
+            }
+        });
+    }
+    if let Some(err) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let reader = BufReader::new(err);
+            for line in reader.lines().map_while(Result::ok) {
+                log(&format!("[server:err] {line}"));
+            }
+        });
+    }
     Ok(child)
 }
 
