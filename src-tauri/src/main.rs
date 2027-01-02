@@ -245,7 +245,7 @@ fn main() {
     // UI bootstraps it into localStorage for this origin (random-port origins
     // are fresh, so the stored token never carries over)
     let mut url = format!("http://127.0.0.1:{port}");
-    let exe_dir = std::env::current_exe()
+    let _exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_default();
