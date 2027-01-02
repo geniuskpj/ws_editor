@@ -144,3 +144,10 @@ user's machine (their log shows the pipes-tier spawn working).
 - main.rs round 4 (constraint stated: Job Object = CI-broken, M7 job): VERDICT MERGE — residual risk accepted, Job Object stays M7
 - merge: fast-forward main 266e835..57f5c36, 86/86 on main, pushed
 - reviewer note: deepseek-v4.1-flash used once (desktopfix.diff round) — user directive: reviews go to astra/neon only from now on
+
+## m1-journal-sessions branch review (2027-01-02, reviewer: gpt-6.3-astra via code_direct_v2)
+
+- verdict: CONTAINED-NO-MERGE — d54a513's 5 merge-gate fixes (preserveCorrupt rename propagation, case-insensitive windowId list check, pre-epoch mtime, realpath TOCTOU, shutdown doc) are ALL verbatim in main; every m1-side delta is old code main superseded (M0 terminal stub, pre-router server, narrower ID_RE, pre-dataDir config)
+- merging would not revert M2-M6 (3-way merge), but it is unnecessary
+- CATCH: astra found the m1->main squash DROPPED m1's randomBytes(24) token generator — main still had the M0 word-list token (Math.random, ~24-bit entropy). RESTORED on both branches (e445a6d): randomBytes(24) base64url, 192-bit, live-verified
+- m1 branch disposition: fully contained; keep or delete at user's discretion
