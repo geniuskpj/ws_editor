@@ -26,6 +26,8 @@ test("scaffold smoke SC-01..08", async (t) => {
     token: "test-token",
     tokenGenerated: false,
     workspaceRoot: tmpRoot,
+    dataDir: tmpRoot,
+
     packaged: false,
     dev: false,
     originExtra: [],

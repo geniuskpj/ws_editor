@@ -46,7 +46,7 @@ async function main(): Promise<void> {
     });
     // (M4(6)) SSH connection routes — same loopback gate as the terminal; the
     // knownHosts store lives beside the token in the server data dir
-    const knownHosts = new KnownHosts(path.resolve(process.cwd(), "data", "known-hosts.json"));
+    const knownHosts = new KnownHosts(path.resolve(cfg.dataDir, "known-hosts.json"));
     const sshManager = new ConnectionManager({ verifyHostKey: knownHosts });
     attachSshRoutes(app, { manager: sshManager, knownHosts, workspaceRouter });
     log.info("[ssh] connection routes ready");

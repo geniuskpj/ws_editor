@@ -44,6 +44,8 @@ test("events hub: resync, fs frames with seq, ping/pong, auth", async (t) => {
     token: "test-token",
     tokenGenerated: false,
     workspaceRoot: tmpRoot,
+    dataDir: tmpRoot,
+
     packaged: false,
     dev: false,
     originExtra: [],

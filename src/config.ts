@@ -12,6 +12,9 @@ export interface EditorConfig {
   /** true when the token was restored from data/token (stable across restarts) */
   tokenPersisted?: boolean;
   workspaceRoot: string;
+  /** (M6) per-user data dir - token/journal/known-hosts live here (the desktop
+   *  shell sets WSEDIT_DATA_DIR to %LOCALAPPDATA%/ws_editor/data) */
+  dataDir: string;
   packaged: boolean;
   dev: boolean;
   originExtra: string[];
@@ -64,6 +67,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EditorConfig {
     }
   }
 
+  // (M6) WSEDIT_DATA_DIR (the desktop shell) | cwd/data (the normal server)
+  const dataDir = path.resolve(env.WSEDIT_DATA_DIR ?? path.join(process.cwd(), "data"));
   let token = (env.WSEDIT_TOKEN ?? "").trim(); // (ds A2 #7) trim: " " must not pass
   let tokenGenerated = false;
   if (token !== "" && token.length < 16) {
@@ -73,11 +78,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EditorConfig {
     // (user review E7 follow-up) a REGENERATED token every restart invalidates
     // the browser's saved token — persist the generated one to data/token and
     // reuse it across restarts
-    const tokenFile = path.resolve(process.cwd(), "data", "token");
+    // (M6) WSEDIT_DATA_DIR (the desktop shell) | cwd/data (the normal server)
+    const tokenFile = path.join(dataDir, "token");
     try {
       const saved = readFileSync(tokenFile, "utf8").trim();
       if (saved.length >= 16) {
-        return { port, host, token: saved, tokenGenerated: false, tokenPersisted: true, workspaceRoot, packaged, dev, originExtra };
+        return { port, host, token: saved, tokenGenerated: false, tokenPersisted: true, workspaceRoot, dataDir, packaged, dev, originExtra };
       }
     } catch {
       /* no persisted token yet — generate one below */
@@ -103,5 +109,5 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EditorConfig {
     }
     tokenGenerated = true;
   }
-  return { port, host, token, tokenGenerated, tokenPersisted: false, workspaceRoot, packaged, dev, originExtra };
+  return { port, host, token, tokenGenerated, tokenPersisted: false, workspaceRoot, dataDir, packaged, dev, originExtra };
 }
