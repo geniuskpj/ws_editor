@@ -1,4 +1,5 @@
 /** Runtime configuration (env-driven; plan.md — M0 scaffold). */
+import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { AppError } from "./shared/errors";
@@ -92,15 +93,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): EditorConfig {
       throw new AppError(500, "config", "WSEDIT_TOKEN is required when WSEDIT_HOST is not loopback");
     }
     // (user review E7) a base64url blob is hostile to retype — a word-based
-    // token is human-friendly while staying long enough (>= 16 chars)
-    const words = [
-      "amber", "basil", "cedar", "delta", "ember", "fjord", "garnet", "hazel",
-      "indigo", "jasper", "koala", "lumen", "maple", "nova", "onyx", "pyre",
-      "quartz", "raven", "sage", "tide",
-    ];
-    const pick = (): string => words[Math.floor(Math.random() * words.length)] ?? "x";
-    const num = Math.floor(Math.random() * 100);
-    token = `${pick()}-${pick()}-${pick()}-${pick()}-${String(num).padStart(2, "0")}`;
+    // (m1-merge-gate restore, astra 2027-01-02) the m1 branch generated the
+    // token with randomBytes(24) but the m1->main squash carried the OLD M0
+    // word-list generator (20^4 x 100 = ~16.8M combos, Math.random is not
+    // CSPRNG) — restore the 192-bit token. base64url: URL/param-safe for the
+    // ?token= handoff.
+    token = randomBytes(24).toString("base64url");
     try {
       mkdirSync(path.dirname(tokenFile), { recursive: true });
       writeFileSync(tokenFile, token, "utf8"); // stable across restarts
