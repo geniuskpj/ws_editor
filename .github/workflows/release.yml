@@ -203,7 +203,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         continue-on-error: true # skipped when the cargo builds failed (the Bun executables still ship)
         run: |
-          mkdir -p release/desktop release/docs
+          mkdir -p release/desktop/docs release/docs # (fix) desktop/docs too - the cp target subdir
           # (neon F-T2.2) legal artifacts ship first
           cp THIRD-PARTY-NOTICES.md release/
           cp LICENSE release/
@@ -217,6 +217,10 @@ jobs:
             cp .env.example release/desktop/
             cp docs/remote.md docs/terminal.md docs/README-release.md release/desktop/docs/
           fi
+          # (archive-mixing fix) clean desktop/ between OS branches - otherwise
+          # the linux binaries leak into the windows archive (user report)
+          rm -rf release/desktop
+          mkdir -p release/desktop/docs
           if [ -f src-tauri/target/x86_64-pc-windows-msvc/release/ws-editor-shell.exe ]; then
             cp src-tauri/target/x86_64-pc-windows-msvc/release/ws-editor-shell.exe release/desktop/ws_editor-gui-windows-x64.exe
             cp release/ws_editor-windows-x64.exe release/desktop/ws_editor-server-windows-x64.exe

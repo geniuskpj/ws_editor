@@ -96,9 +96,8 @@ fn spawn_server(port: u16) -> Result<std::process::Child, String> {
 /// wait until the server answers HTTP on the KNOWN port (no log parsing)
 fn wait_http(port: u16, timeout: Duration) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
-    let url = format!("http://127.0.0.1:{port}/api/health");
     while Instant::now() < deadline {
-        if let Ok(status) = reqwest_blocking_get(&url) {
+        if let Ok(status) = reqwest_blocking_get(port, "/api/health") {
             if status == 200 {
                 return Ok(());
             }
@@ -112,17 +111,20 @@ fn wait_http(port: u16, timeout: Duration) -> Result<(), String> {
 }
 
 /// minimal blocking HTTP GET (no reqwest dep — std TCP)
-fn reqwest_blocking_get(url: &str) -> Result<u16, String> {
+fn reqwest_blocking_get(port: u16, path: &str) -> Result<u16, String> {
     use std::io::Read;
-    let addr = url
-        .trim_start_matches("http://")
-        .to_string();
-    let mut stream = std::net::TcpStream::connect(&addr)
+    // (bug fix) the old code connected to "127.0.0.1:PORT/api/health" as the
+    // TcpStream address - the path made the address INVALID, so connect failed
+    // on every poll and readiness never resolved (the user's FATAL at 45s even
+    // though the server was serving)
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
         .map_err(|e| format!("connect: {e}"))?;
     stream
         .write_all(
-            format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-                .as_bytes(),
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
         )
         .map_err(|e| format!("write: {e}"))?;
     let mut buf = String::new();
@@ -164,6 +166,13 @@ fn main() {
     }
     log("server ready (HTTP 200)");
     let url = format!("http://127.0.0.1:{port}");
+    // (user report: gui closed silently after 'server ready') a PANIC in the
+    // tauri setup/runtime prints to stderr which is INVISIBLE in a
+    // windows_subsystem binary - route panics into the log file
+    std::panic::set_hook(Box::new(|info| {
+        log(&format!("PANIC: {info}"));
+    }));
+    log("opening webview");
 
     let server_child = Arc::new(Mutex::new(server_child));
     {
