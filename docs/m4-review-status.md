@@ -133,3 +133,14 @@ user's machine (their log shows the pipes-tier spawn working).
 - Remaining (M7): the second editor pane (placeholder), real multi-resolution
   icons via `tauri icon`, the release notes/changelog, Windows installer
   signing decisions.
+
+## Merge gate: m2-terminal-dock -> main (2027-01-02, reviewer: gpt-6.3-astra via code_direct_v2)
+
+- core diff (terminal + wiring + UI): no blockers, VERDICT MERGE
+- main.rs round 1: BLOCK (linux post-run kill not guaranteed; watchdog PID-reuse)
+- main.rs round 2: BLOCK (E0382 closure move; root-only kill on graceful exit)
+- main.rs round 3: BLOCK (taskkill spawn() race; reused-PID tree-kill)
+- fixes applied: RunEvent::Exit kill (both OSes), watchdog path-identity guard + server-gone exit, kill_for_exit clone, try_wait-guarded waited retried logged tree-kill
+- main.rs round 4 (constraint stated: Job Object = CI-broken, M7 job): VERDICT MERGE — residual risk accepted, Job Object stays M7
+- merge: fast-forward main 266e835..57f5c36, 86/86 on main, pushed
+- reviewer note: deepseek-v4.1-flash used once (desktopfix.diff round) — user directive: reviews go to astra/neon only from now on
