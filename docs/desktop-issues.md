@@ -52,9 +52,9 @@ ONLY the per-OS desktop archives + the docs/checksums, not the loose exes.
 
 | # | Job | Status |
 |---|---|---|
-| 1 | Terminal: fix the pipes-tier bash flags (noprofile/norc/noediting + PS1) + surface session-open errors in the dock | pending |
-| 2 | Terminal: if pipes remains unusable, wire the ConPTY tier for the desktop (real pty, no probe) | pending |
-| 3 | GUI: `windowsHide`/`CREATE_NO_WINDOW` on the server + watchdog spawns (no visible CLI/PS windows) | pending |
+| 1 | Terminal: fix the pipes-tier bash flags (noprofile/norc/noediting + PS1) + surface session-open errors in the dock | **DONE 2027-01-02** — pipes now spawns `bash --noprofile --rcfile <rc> -i`; the rc gained a colored PS1 (real ESC bytes + readline `\[ \]` markers), tty-guarded `HISTFILE` (pty keeps history), `HISTCONTROL`; onclose surfaces the server's 1008 close reason (control-char-stripped). astra round-4 (plan) + deepseek r1 (diff) reviews applied |
+| 2 | Terminal: if pipes remains unusable, wire the ConPTY tier for the desktop (real pty, no probe) | pending (only if the user still sees a broken terminal) |
+| 3 | GUI: `windowsHide`/`CREATE_NO_WINDOW` on the server + watchdog spawns (no visible CLI/PS windows) | **DONE 2027-01-02** — `creation_flags(0x0800_0000)` on both spawns, `#[cfg(windows)]` guarded |
 | 4 | GUI: investigate the webview blank/failed load after the label fix (the token bootstrap + the live URL should render the editor) | pending |
 | 5 | Release: attach only the desktop archives + docs + checksums (drop the loose per-file exes from the release page) | pending |
 | 6 | Preview button: compact sizing (fixed width + font-family) | pending |

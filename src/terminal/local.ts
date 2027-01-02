@@ -108,10 +108,17 @@ function ensureRcFile(): string | null {
     mkdirSync(dir, { recursive: true });
     const file = p.join(dir, "rc.sh");
     const NL = String.fromCharCode(10);
+    // (desktop-fix, astra round-4) the pipes tier previously got NO prompt:
+    // PS1 + HISTFILE live here now (pi-web-ui's ensureRcFile pattern). stty
+    // stays guarded (it fails harmlessly without a tty); the WINCH nudge
+    // makes readline re-read the grid after stty (grok r4).
     const body =
       "# ws-editor terminal shell integration (generated on server boot)" + NL +
       "stty cols $WSEDIT_TERM_COLS rows $WSEDIT_TERM_ROWS 2>/dev/null || true" + NL +
-      "kill -s WINCH $$ 2>/dev/null || true" + NL;
+      "kill -s WINCH $$ 2>/dev/null || true" + NL +
+      "[ -t 0 ] || HISTFILE=/dev/null" + NL +
+      "HISTCONTROL=ignoredups:ignorespace" + NL +
+      "PS1='\\[\u001b[01;32m\\]\\u\\[\u001b[0m\\]:\\[\u001b[01;34m\\]\\w\\[\u001b[0m\\]\\$ '" + NL;
     writeFileSync(file, body, "utf8");
     rcFileCache = file;
     return file;
@@ -380,18 +387,25 @@ export class LocalTerminal implements TerminalHub {
     } else if (bridge.kind === "pipes") {
       // (M6, pi-web-ui pattern) the pipes tier: bash DIRECTLY (no script.exe
       // wrapper) - no pty probe needed, works headless (the GUI context).
-      // COLUMNS/LINES size readline; nano/vim degrade (documented).
+      // (desktop-fix, astra round-4) the rc MUST ride here too: without it
+      // bash -i over pipes renders NO prompt (PS1 lives in the rc) - the dock
+      // looks unresponsive and bash exits -> 'disconnected'. --noprofile
+      // skips the user profile (pi-web-ui requirement); --rcfile precedes -i.
+      const rc = ensureRcFile();
       child = spawnImpl(
         bridge.exe,
-        ["-i"],
+        rc !== null
+          ? ["--noprofile", "--rcfile", rc.replace(/\\/g, "/"), "-i"]
+          : ["--noprofile", "-i"],
         {
           windowsHide: true,
           cwd: workspaceRoot,
           env: {
             ...process.env,
             TERM: "xterm-256color",
-            COLUMNS: String(Math.max(2, opts.cols)),
-            LINES: String(Math.max(1, opts.rows)),
+            // (astra round-4) fallbacks so the grid vars are never empty
+            COLUMNS: String(Math.max(2, opts.cols || 80)),
+            LINES: String(Math.max(1, opts.rows || 25)),
           },
         } as never,
       );

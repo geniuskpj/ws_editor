@@ -104,6 +104,15 @@ fn spawn_server(port: u16) -> Result<std::process::Child, String> {
     log(&format!("spawning server: {}", server.display()));
 
     let mut cmd = Command::new(&server);
+    // (desktop-fix 2, astra round-4) CREATE_NO_WINDOW — the server exe is a
+    // console-subsystem binary; without this flag a visible CLI window opens
+    // beside the GUI (user report). stdout/stderr are piped + drained, the
+    // server needs no interactive console.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
     // (pi-web-ui pattern) pipes tier = NO pty probe — the script.exe/conhost
     // probes need a console and HANG when spawned by a GUI process
     cmd.env("WSEDIT_TERM_BRIDGE", "pipes")
@@ -138,12 +147,19 @@ fn spawn_server(port: u16) -> Result<std::process::Child, String> {
             sp = shell_pid,
             sv = server_pid
         );
-        let _ = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &ps_script])
+        // (desktop-fix 2, astra round-4) the watchdog PS process ALSO got a
+        // visible window — build the Command, hide it, then spawn
+        let mut wd = Command::new("powershell");
+        wd.args(["-NoProfile", "-Command", &ps_script])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            wd.creation_flags(0x0800_0000);
+        }
+        let _ = wd.spawn();
         log(&format!("watchdog armed (shell {shell_pid} -> server {server_pid})"));
     }
     // (deadlock fix) the pipes MUST be drained — an unread pipe buffer fills and

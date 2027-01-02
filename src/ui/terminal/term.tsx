@@ -197,23 +197,34 @@ tokenRef.current = token;
         }
       };
 
-      socket.onclose = () => {
+      socket.onclose = (ev) => {
         if (disposed || ws !== socket) return;
         onDataDisposable?.dispose();
         onDataDisposable = null;
         if (exited) return;
 
+        // (desktop-fix 3, astra round-4) surface the SERVER's close reason
+        // (fail() sends it as the 1008 reason, e.g. "token rejected") — a
+        // bare "disconnected" hid the actual failure from the user
+        // (deepseek r1 #2) the reason is server-controlled — strip C0/ESC
+        // control chars so it can never inject ANSI into the xterm write path
+        const raw =
+          typeof ev.reason === "string"
+            ? ev.reason.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim()
+            : "";
+        const closeReason = raw.length > 0 ? raw.slice(0, 80) : `code ${ev.code}`;
+
         if (reconnectAttempts < BACKOFF_MS.length) {
           const delay = BACKOFF_MS[reconnectAttempts++] ?? BACKOFF_MS[BACKOFF_MS.length - 1]!;
           onStatusRef.current?.(
-            `reconnecting in ${delay / 1000}s (${reconnectAttempts}/${BACKOFF_MS.length})`
+            `reconnecting in ${delay / 1000}s (${reconnectAttempts}/${BACKOFF_MS.length}) — ${closeReason}`
           );
           reconnectTimer = window.setTimeout(() => {
             reconnectTimer = null;
             connect();
           }, delay);
         } else {
-          onStatusRef.current?.("disconnected");
+          onStatusRef.current?.(`disconnected — ${closeReason}`);
         }
       };
     };
