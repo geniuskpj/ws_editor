@@ -1059,6 +1059,17 @@ return (
         <span>Show hidden files in tree</span>
       </label>
       <label class="settings-row">
+        <span>Right pane</span>
+        <select
+          value={splitRight}
+          onChange={(e) => setSplit((e.currentTarget as HTMLSelectElement).value as SplitRight)}
+        >
+          <option value="none">none</option>
+          <option value="preview">preview</option>
+          <option value="editor">second pane</option>
+        </select>
+      </label>
+      <label class="settings-row">
         <span>Token</span>
         <input
           type="password"
@@ -1138,23 +1149,14 @@ return (
         }}
       />
       <div class="main-col">
-        <select
-          class="split-select"
-          aria-label="right pane"
-          value={splitRight}
-          onChange={(e) => setSplit((e.currentTarget as HTMLSelectElement).value as SplitRight)}
-        >
-          <option value="none">no split</option>
-          <option value="preview">preview</option>
-          <option value="editor">second pane</option>
-        </select>
         <button
           type="button"
           class="split-preview-btn"
           title="toggle preview (Mod+Shift+V)"
+          aria-pressed={splitRight === "preview"}
           onClick={() => togglePreview()}
         >
-          preview
+          ▣
         </button>
         <Tabs
           tabs={storeState.tabs}

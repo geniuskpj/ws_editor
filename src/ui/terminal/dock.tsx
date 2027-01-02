@@ -296,11 +296,23 @@ export function TerminalDock({ onCloseSession }: DockProps) {
   );
 
   if (unavailable !== null) {
+    // (user fix: '+ new not working without any err log') the early-return hid
+    // the "+ new" button forever after ONE failure - render it + a retry here
     return (
       <section className="terminal-dock" aria-label="Terminal">
         <div className="terminal-unavailable">
           Terminal unavailable ({unavailable})
         </div>
+        <button
+          type="button"
+          className="dock-action"
+          onClick={() => {
+            setUnavailable(null);
+            void handleNewSession();
+          }}
+        >
+          + retry
+        </button>
       </section>
     );
   }
