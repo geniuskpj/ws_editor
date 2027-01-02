@@ -28,13 +28,25 @@ async function main(): Promise<void> {
   let terminalHub: LocalTerminal | null = null;
   if (isLoopbackHost(cfg.host)) {
     const bash = bashCandidates()[0] ?? null;
-    log.info("[terminal] probing bridges (up to 8s per candidate)..."); // (shell diag) the GUI waits on THIS
-    const probe = await pickBridge(bash);
-    if (probe.bridge !== null && bash !== null) {
-      terminalHub = new LocalTerminal({ bridge: probe.bridge, bashPath: bash, workspaceRoot: cfg.workspaceRoot });
-      log.info(`[terminal] ready: ${probe.bridge.label}`);
+    // (pi-web-ui pattern) the GUI sets WSEDIT_TERM_BRIDGE=pipes: the pty probe
+    // HANGS in the GUI-spawned context (no console for script.exe/conhost) -
+    // the pipes tier needs no probe at all
+    if (process.env.WSEDIT_TERM_BRIDGE === "pipes") {
+      terminalHub = new LocalTerminal({
+        bridge: { kind: "pipes", exe: bash ?? "bash", label: "pipes" },
+        bashPath: bash ?? "bash",
+        workspaceRoot: cfg.workspaceRoot,
+      });
+      log.info("[terminal] ready: pipes tier (GUI mode, no probe)");
     } else {
-      log.info(`[terminal] unavailable: ${probe.notes.join(" | ") || "no bridge proven"}`);
+      log.info("[terminal] probing bridges (up to 8s per candidate)...");
+      const probe = await pickBridge(bash);
+      if (probe.bridge !== null && bash !== null) {
+        terminalHub = new LocalTerminal({ bridge: probe.bridge, bashPath: bash, workspaceRoot: cfg.workspaceRoot });
+        log.info(`[terminal] ready: ${probe.bridge.label}`);
+      } else {
+        log.info(`[terminal] unavailable: ${probe.notes.join(" | ") || "no bridge proven"}`);
+      }
     }
   } else {
     log.info("[terminal] disabled (non-loopback bind)");

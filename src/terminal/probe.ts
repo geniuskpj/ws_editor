@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 
-export type BridgeKind = "script" | "conhost";
+export type BridgeKind = "script" | "conhost" | "pipes";
 
 export interface Bridge {
   kind: BridgeKind;

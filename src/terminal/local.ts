@@ -377,6 +377,24 @@ export class LocalTerminal implements TerminalHub {
           },
         } as never,
       );
+    } else if (bridge.kind === "pipes") {
+      // (M6, pi-web-ui pattern) the pipes tier: bash DIRECTLY (no script.exe
+      // wrapper) - no pty probe needed, works headless (the GUI context).
+      // COLUMNS/LINES size readline; nano/vim degrade (documented).
+      child = spawnImpl(
+        bridge.exe,
+        ["-i"],
+        {
+          windowsHide: true,
+          cwd: workspaceRoot,
+          env: {
+            ...process.env,
+            TERM: "xterm-256color",
+            COLUMNS: String(Math.max(2, opts.cols)),
+            LINES: String(Math.max(1, opts.rows)),
+          },
+        } as never,
+      );
     } else {
       child = spawnImpl(
         bridge.exe,

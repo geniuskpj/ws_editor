@@ -1,22 +1,27 @@
-// ws_editor desktop shell (planm6 D4): spawns the ws_editor server (Bun exe or
-// node runtime) as a child process, waits for its readiness line, then opens a
-// WebView pointed at the server's loopback URL.
+// ws_editor desktop shell (planm6 D4, pi-web-ui pattern): extracts the server
+// exe beside itself, spawns it with WSEDIT_TERM_BRIDGE=pipes (the GUI cannot
+// run the pty probe — pi-web-ui's proven approach), connects the WebView to
+// the KNOWN port (picked in Rust, not parsed from logs), and logs everything.
 //
-// (user report: "gui closed without any log; bun closed after 20-30s") — the
-// shell writes EVERYTHING to a log file beside the exe (eprintln is invisible
-// in a windows_subsystem binary), and the server child is spawned with stdin
-// null + stdout piped so its lifecycle is fully owned here.
+// (user report: "your code stucks — you need to split node_modules/cli/gui like
+// pi-web-ui") — the root cause was the server's terminal probe hanging when
+// spawned by the GUI: the probe tries script.exe/conhost bridges that need a
+// console. pi-web-ui's GUI forces the pipe tier via env, which skips probing.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const LOG: &str = "ws_editor-shell.log";
+const SERVER_NAMES: &[&str] = &[
+    "ws_editor-windows-x64.exe",
+    "ws_editor-linux-x64",
+    "ws_editor-server.exe",
+];
 
 fn log(msg: &str) {
-    // append beside the exe — visible to the user even without a console
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(LOG) {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -28,113 +33,127 @@ fn log(msg: &str) {
 
 fn find_server_exe() -> Option<std::path::PathBuf> {
     let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    for name in [
-        "ws_editor-windows-x64.exe",
-        "ws_editor-linux-x64",
-        "ws_editor-server.exe",
-    ] {
-        let p = exe_dir.join(name);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
+    SERVER_NAMES
+        .iter()
+        .map(|name| exe_dir.join(name))
+        .find(|p| p.is_file())
 }
 
-fn spawn_server() -> Result<(std::process::Child, String), String> {
+/// pi-web-ui pattern: bind a free port IN RUST so the GUI knows the URL before
+/// spawning — no readiness parsing race at all.
+fn unused_port() -> Result<u16, String> {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .map_err(|e| format!("cannot pick a free port: {e}"))
+}
+
+fn spawn_server(port: u16) -> Result<std::process::Child, String> {
     let server = find_server_exe().ok_or_else(|| {
-        "server exe not found next to the gui (looked for ws_editor-windows-x64.exe / ws_editor-linux-x64)".to_string()
+        "server exe not found next to the gui (looked for ws_editor-windows-x64.exe)".to_string()
     })?;
     log(&format!("spawning server: {}", server.display()));
 
     let mut cmd = Command::new(&server);
-    // stdin NULL: the server's stdin guard must never see a closed pipe as a
-    // shutdown signal when the gui owns it
-    cmd.env(
-        "WSEDIT_PORT",
-        std::env::var("WSEDIT_PORT").unwrap_or_else(|_| "0".into()),
-    )
-    .env("WSEDIT_HOST", "127.0.0.1")
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    // (pi-web-ui pattern) pipes tier = NO pty probe — the script.exe/conhost
+    // probes need a console and HANG when spawned by a GUI process
+    cmd.env("WSEDIT_TERM_BRIDGE", "pipes")
+        .env("WSEDIT_PORT", port.to_string())
+        .env("WSEDIT_HOST", "127.0.0.1")
+        .env("WSEDIT_PACKAGED", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .map_err(|e| format!("failed to spawn {}: {e}", server.display()))?;
-    log("server spawned, waiting for readiness");
+    log("server spawned (pipes terminal tier, no probe)");
+    Ok(child)
+}
 
-    let stdout = child.stdout.take().ok_or("no server stdout")?;
-    let stderr = child.stderr.take();
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines().map_while(Result::ok) {
-            if let Some(rest) = line.strip_prefix("http://127.0.0.1:") {
-                let port: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-                if !port.is_empty() {
-                    let _ = tx.send(port);
-                    break;
-                }
+/// wait until the server answers HTTP on the KNOWN port (no log parsing)
+fn wait_http(port: u16, timeout: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    let url = format!("http://127.0.0.1:{port}/api/health");
+    while Instant::now() < deadline {
+        if let Ok(status) = reqwest_blocking_get(&url) {
+            if status == 200 {
+                return Ok(());
             }
         }
-    });
-    // mirror stderr into the log — server panics/crashes become visible
-    if let Some(err) = stderr {
-        std::thread::spawn(move || {
-            let reader = BufReader::new(err);
-            for line in reader.lines().map_while(Result::ok) {
-                log(&format!("[server] {line}"));
-            }
-        });
+        std::thread::sleep(Duration::from_millis(250));
     }
+    Err(format!(
+        "server not ready within {}s (see the log for its startup output)",
+        timeout.as_secs()
+    ))
+}
 
-    // (user report: FATAL at 20s) the server's terminal probe runs BEFORE serve()
-    // with up to 8s per candidate — on a cold start the probe alone can exceed 20s
-    let deadline = Instant::now() + Duration::from_secs(90);
-    loop {
-        match rx.try_recv() {
-            Ok(port) => {
-                log(&format!("server ready at port {port}"));
-                return Ok((child, format!("http://127.0.0.1:{port}")));
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                return Err("server stdout closed before readiness (crashed?) — see the log".into());
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            return Err("server did not become ready within 90s (probe/startup too slow - see the server log)".into());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+/// minimal blocking HTTP GET (no reqwest dep — std TCP)
+fn reqwest_blocking_get(url: &str) -> Result<u16, String> {
+    use std::io::Read;
+    let addr = url
+        .trim_start_matches("http://")
+        .to_string();
+    let mut stream = std::net::TcpStream::connect(&addr)
+        .map_err(|e| format!("connect: {e}"))?;
+    stream
+        .write_all(
+            format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .map_err(|e| format!("write: {e}"))?;
+    let mut buf = String::new();
+    stream
+        .read_to_string(&mut buf)
+        .map_err(|e| format!("read: {e}"))?;
+    // "HTTP/1.1 200 OK"
+    buf.split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| "bad response".into())
 }
 
 fn main() {
     log("shell starting");
-    let (server_child, url) = match spawn_server() {
-        Ok(v) => v,
+    let port = match unused_port() {
+        Ok(p) => p,
         Err(msg) => {
             log(&format!("FATAL: {msg}"));
-            eprintln!("ws_editor shell: {msg}");
-            std::process::exit(1);
+            return;
+        }
+    };
+    log(&format!("picked port {port}"));
+
+    let mut server_child = match spawn_server(port) {
+        Ok(c) => c,
+        Err(msg) => {
+            log(&format!("FATAL: {msg}"));
+            return;
         }
     };
 
-    // reap the server on any exit path — share it via Arc<Mutex> so the
-    // final kill() can still reach it after the waiter thread takes ownership
-    let server_child = std::sync::Arc::new(std::sync::Mutex::new(server_child));
+    // readiness: HTTP health check against the KNOWN port (up to 45s — the
+    // server's own startup is short, but cold caches exist)
+    if let Err(msg) = wait_http(port, Duration::from_secs(45)) {
+        log(&format!("FATAL: {msg}"));
+        let _ = server_child.kill();
+        return;
+    }
+    log("server ready (HTTP 200)");
+    let url = format!("http://127.0.0.1:{port}");
+
+    let server_child = Arc::new(Mutex::new(server_child));
     {
-        let child = std::sync::Arc::clone(&server_child);
+        let child = Arc::clone(&server_child);
         std::thread::spawn(move || {
-            let mut guard = child.lock().unwrap();
+            let mut guard = child.lock().unwrap_or_else(|p| p.into_inner());
             let _ = guard.wait();
             log("server process exited");
         });
     }
 
-    log(&format!("opening webview at {url}"));
     let run_result = tauri::Builder::default()
         .setup(move |app| {
             let win = tauri::WebviewWindowBuilder::new(
@@ -158,7 +177,7 @@ fn main() {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.kill()
-    }; // the temporary guard drops HERE, before the Arc
+    };
     if let Err(e) = kill_result {
         log(&format!("server kill failed: {e}"));
     }
