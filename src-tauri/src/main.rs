@@ -43,11 +43,42 @@ fn find_server_exe() -> Option<std::path::PathBuf> {
 
 /// pi-web-ui pattern: bind a free port IN RUST so the GUI knows the URL before
 /// spawning — no readiness parsing race at all.
-fn unused_port() -> Result<u16, String> {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
-        .map_err(|e| format!("cannot pick a free port: {e}"))
+/// (planm6 D4 stable origin) the desktop port persists in the per-user config —
+/// the webview's localStorage (token, layout) is scoped per ORIGIN (host:port),
+/// so a random port every launch wipes the UI state and forces token re-entry.
+fn stable_port() -> Result<u16, String> {
+    let dir = dirs_config();
+    let file = dir.join("port.txt");
+    if let Ok(saved) = std::fs::read_to_string(&file) {
+        if let Ok(p) = saved.trim().parse::<u16>() {
+            // the saved port is free? reuse it; busy -> warn + rebind
+            if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+                std::fs::write(&file, p.to_string()).ok();
+                return Ok(p);
+            }
+            log("WARN: the saved desktop port is in use - rebinding to a fresh one");
+        }
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("cannot pick a free port: {e}"))?;
+    let p = listener.local_addr().map_err(|e| e.to_string())?.port();
+    std::fs::create_dir_all(&dir).ok();
+    std::fs::write(&file, p.to_string()).ok();
+    Ok(p)
+}
+
+fn dirs_config() -> std::path::PathBuf {
+    // per-user config dir: %APPDATA%/ws_editor (win) | ~/.config/ws_editor (unix)
+    if let Ok(cfg) = std::env::var("APPDATA") {
+        return std::path::PathBuf::from(cfg).join("ws_editor");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return std::path::PathBuf::from(home).join(".config").join("ws_editor");
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
 fn spawn_server(port: u16) -> Result<std::process::Child, String> {
@@ -140,7 +171,7 @@ fn reqwest_blocking_get(port: u16, path: &str) -> Result<u16, String> {
 
 fn main() {
     log("shell starting");
-    let port = match unused_port() {
+    let port = match stable_port() {
         Ok(p) => p,
         Err(msg) => {
             log(&format!("FATAL: {msg}"));
@@ -165,7 +196,22 @@ fn main() {
         return;
     }
     log("server ready (HTTP 200)");
-    let url = format!("http://127.0.0.1:{port}");
+    // (desktop auth) hand the generated token to the webview via ?token= — the
+    // UI bootstraps it into localStorage for this origin (random-port origins
+    // are fresh, so the stored token never carries over)
+    let mut url = format!("http://127.0.0.1:{port}");
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_default();
+    let token_path = exe_dir.join("data").join("token");
+    if let Ok(tok) = std::fs::read_to_string(&token_path) {
+        let tok = tok.trim().to_string();
+        if !tok.is_empty() {
+            url = format!("{url}?token={tok}");
+            log("token passed to the webview via the URL");
+        }
+    }
     // (user report: gui closed silently after 'server ready') a PANIC in the
     // tauri setup/runtime prints to stderr which is INVISIBLE in a
     // windows_subsystem binary - route panics into the log file

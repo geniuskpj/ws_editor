@@ -231,6 +231,16 @@ export function App() {
   const [tokenDraft, setTokenDraft] = useState(storedToken);
   const [sessionOpen, setSessionOpen] = useState(storedToken === "");
   const [bootNonce, setBootNonce] = useState(0); // re-run boot after a token change
+  // (desktop fix) the shell appends ?token=<x> to the URL - the desktop origin
+  // is fresh every launch (random port), so bootstrap the stored token from
+  // the query param ONCE per origin
+  {
+    const urlToken = new URLSearchParams(window.location.search).get("token");
+    if (urlToken && urlToken !== loadState().token) {
+      saveState({ token: urlToken });
+      setBootNonce((n) => n + 1); // re-run the boot with the fresh token
+    }
+  }
   const [status, setStatus] = useState("ready");
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   // (M3 D5) preview pane: session-persisted once toggled ON; dragging bridges
@@ -238,7 +248,8 @@ export function App() {
   // (user enhancement) horizontal split: the right pane is none | editor | preview
   type SplitRight = "none" | "editor" | "preview";
   const [splitRight, setSplitRight] = useState<SplitRight>(
-    () => ((localStorage.getItem('wsed.split.v1') as SplitRight) || "none"),
+    // (user: preview by default) first-run default = preview; persisted after
+    () => ((localStorage.getItem('wsed.split.v1') as SplitRight) || "preview"),
   );
   const [splitRatio, setSplitRatio] = useState(
     () => Number(localStorage.getItem('wsed.split.ratio')) || 0.5,
@@ -1137,6 +1148,14 @@ return (
           <option value="preview">preview</option>
           <option value="editor">second pane</option>
         </select>
+        <button
+          type="button"
+          class="split-preview-btn"
+          title="toggle preview (Mod+Shift+V)"
+          onClick={() => togglePreview()}
+        >
+          preview
+        </button>
         <Tabs
           tabs={storeState.tabs}
           activePath={storeState.activePath}

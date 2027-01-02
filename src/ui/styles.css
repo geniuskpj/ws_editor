@@ -617,3 +617,5 @@ button:hover { border-color: var(--accent); }
 .dock-empty { color: #8b93a1; font-size: 12px; padding: 8px 10px; }
 .split-divider:focus-visible { outline: 1px solid var(--accent); }
 .preview-empty { display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; color: #8b93a1; font-size: 12px; padding: 16px; text-align: center; }
+.split-preview-btn { border: 1px solid var(--border); background: #171b21; color: #c7cdd8; font-size: 11px; padding: 2px 8px; margin-right: 4px; cursor: pointer; }
+.split-preview-btn:hover { color: var(--accent); border-color: var(--accent); }
